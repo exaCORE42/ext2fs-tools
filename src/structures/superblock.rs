@@ -1,5 +1,7 @@
 //! a module that defines an ext4 superblock as documented on <https://docs.kernel.org/filesystems/ext4/super.html>
 
+use bitflags::bitflags;
+
 /// an abstraction of a superblock's data (not actually how the bits are laid out on disk)
 struct Superblock {
     /// number of inodes in fs
@@ -37,7 +39,7 @@ struct Superblock {
     pub state: FsState,
     /// filesystem's error policy
     pub error_policy: ErrorPolicy,
-    /// revision
+    /// revision and associated settings
     pub revision: Revision,
     /// time of last check of the fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS if 64-bit mode enabled (32 bits if 64-bit mode is not enabled)
     pub last_check_time: u64,
@@ -53,15 +55,19 @@ struct Superblock {
     pub default_reserved_gid: u16,
 }
 
-/// state of filesystem <https://docs.kernel.org/filesystems/ext4/super.html#super-state>
-pub struct FsState {
-    pub cleanly_unmounted: bool,
-    pub errors_detected: bool,
-    pub orphan_recovery: bool
+bitflags! {
+    /// state of filesystem <https://docs.kernel.org/filesystems/ext4/super.html#super-state>
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct FsState: u16 {
+        const CleanUnmount = 0b1;
+        const ErrorsDetected = 0b10;
+        const OrphanRecovery = 0b100;
+    }
 }
 
 /// the policy to use upon finding errors <https://docs.kernel.org/filesystems/ext4/super.html#super-state>, can be casted to [`u16`] to get the corresponding value
 #[repr(u16)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum ErrorPolicy {
     Continue = 1,
     MountReadOnly = 2,
@@ -78,9 +84,91 @@ pub enum FsCreator {
     Lites = 4
 }
 
-/// revision level <https://docs.kernel.org/filesystems/ext4/super.html#super-revision>
-#[repr(u32)]
+/// revision level and associated special settings <https://docs.kernel.org/filesystems/ext4/super.html#super-revision>
 pub enum Revision {
     V1,
-    V2
+    V2(RevisionV2SuperblockFields)
+}
+
+impl Revision {
+    pub fn get_value(&self) -> u32 {
+        match self {
+            Revision::V1 => 0,
+            Revision::V2(_) => 1
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RevisionV2SuperblockFields {
+    /// index of first non-reserved inode
+    pub first_nonreserved_inode: u32,
+    /// size of inode (bytes)
+    pub inode_size: u16,
+    /// the block group number that contains this superblock
+    pub current_block_group_number: u16,
+    /// features that this fs supports (or doesn't have to).  See documentation for `s_feature_compat` for more info
+    pub compatible_features: CompatibleFeatures,
+}
+
+// TODO: THOROUGH REVIEW OF ALL THESE SETTINGS TO MAKE SURE THEY CORRESPOND TO CORRECT FEATURES
+
+// TODO: change Option<()> when done to bool
+
+/// features that this fs supports (or doesn't have to) and their associated settings <https://docs.kernel.org/filesystems/ext4/super.html#super-compat>
+#[derive(Debug, Clone)]
+pub struct CompatibleFeatures {
+    // TODO: ADD SETTINGS
+    /// allows for blocks to be allocated to directory
+    pub directory_preallocation: Option<()>,
+    /// linux kernel documentation doesn't say what this does
+    pub imagic_inodes: Option<()>,
+    // TODO: ADD SETTINGS
+    /// whether filesystem has a journal
+    pub journal: Option<()>,
+    /// whether the filesystem supports extended attributes
+    pub extended_attributes: Option<()>,
+    /// corresponds to `COMPAT_RESIZE_INODE` (as per linux documentation, requires `RO_COMPAT_SPARSE_SUPER`)
+    pub resize_inode: Option<()>,
+    /// has directory indices
+    pub directory_indices: Option<()>,
+    /// lazy block group support
+    pub lazy_block_groups: Option<()>,
+    /// linux documentation doesn't give additional info about this
+    pub exclude_inode: Option<()>,
+    /// has an "exclude bitmap" (according to linux documentation)
+    pub exclude_bitmap: Option<()>,
+    /// has support for sparse superblock v2.  The field contains an array of the block group ids of 2 backup superblocks (the field corresponds to `s_backup_bgs`)
+    pub sparse_superblock2: Option<[u32; 2]>,
+    /// fs supports 'fast commits'
+    pub fast_commits: Option<()>,
+    /// whether an orphan file has been allocated
+    pub orphan_file_allocated: Option<()>
+}
+
+impl CompatibleFeatures {
+    pub fn get_value(&self) -> u32 {
+        todo!()
+    }
+}
+
+/// bitmask of features that must be supported and associated settings <https://docs.kernel.org/filesystems/ext4/super.html#super-incompat>
+#[derive(Debug, Clone)]
+pub struct IncompatibleFeatures {
+    /// compression is used
+    pub compression: Option<()>,
+    /// directory entry stores file type
+    pub filetype: Option<()>,
+    /// corresponds to `INCOMPAT_RECOVER`, not sure what it does
+    pub recover: Option<()>,
+    /// external device used for journal
+    pub journal_device: Option<()>,
+
+}
+
+#[derive(Debug, Clone)]
+pub struct ReadOnlyIncompatibleFeatures {
+    /// uses sparse superblocks, i.e. only kept in groups with index = 0 or powers of 3, 5, 7
+    pub sparse_superblock: Option<()>,
+
 }

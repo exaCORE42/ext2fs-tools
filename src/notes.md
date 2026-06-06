@@ -1,0 +1,1 @@
+- info about block groups and default value for reserved GDT blocks: https://docs.kernel.org/filesystems/ext4/blockgroup.html

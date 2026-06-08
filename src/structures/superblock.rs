@@ -121,22 +121,26 @@ pub struct Features {
     /// the index of the block group that holds this superblock
     pub block_group_number: u32,
     /// uuid for the volume
-    pub volume_uuid: u128,
+    pub volume_uuid: [u8; 16],
     /// label for the volume
     pub volume_name: [u8; 16],
     /// where the fs was last mounted
     pub last_mounted: [u8; 64],
+    /// number of blocks to preallocate for new files (not used in linux)
+    pub file_preallocation: u8,
+    /// inode number of last orphan file
+    pub last_orphan_inode: u32,
 
     // compatible features (features can be supported or not)
 
     // TODO: ADD SETTINGS
-    /// allows for blocks to be allocated to directory
-    pub compat_directory_preallocation: Option<()>,
+    /// allows for blocks to be allocated to directory, the parameter is the number of blocks to preallocate for directories (corresponds to `s_prealloc_dir_blocks`) (not used in linux)
+    pub compat_directory_preallocation: Option<u8>,
     /// linux kernel documentation doesn't say what this does
     pub compat_imagic_inodes: Option<()>,
     // TODO: ADD SETTINGS
     /// whether filesystem has a journal
-    pub compat_journal: Option<()>,
+    pub compat_journal: JournalingSettings,
     /// whether the filesystem supports extended attributes
     pub compat_extended_attributes: Option<()>,
 
@@ -159,14 +163,14 @@ pub struct Features {
 
     // incompatible features (features MUST be supported)
 
+    // NOTE: another incompatible feature in compat_journal
+
     /// compression is used
     pub incompat_compression: Option<()>,
     /// directory entry stores file type
     pub incompat_filetype: Option<()>,
     /// corresponds to `INCOMPAT_RECOVER`, not sure what it does
     pub incompat_recover: Option<()>,
-    /// external device used for journal
-    pub incompat_journal_device: Option<()>,
     /// fs uses meta block groups
     pub incompat_meta_block_groups: Option<()>,
     /// fs uses extents
@@ -233,6 +237,16 @@ impl Features {
 }
 
 #[derive(Debug, Clone)]
+pub enum JournalingSettings {
+    /// `COMPAT_HAS_JOURNAL` is false, `INCOMPAT_JOURNAL_DEV` is false
+    NoJournaling,
+    /// `COMPAT_HAS_JOURNAL` is true, `INCOMPAT_JOURNAL_DEV` is false, the parameter is the journal inode number (`s_journal_inum`)
+    InternalJournaling(u32),
+    /// `COMPAT_HAS_JOURNAL` is true, `INCOMPAT_JOURNAL_DEV` is true.  The parameters are the journal superblock uuid (`s_journal_uuid`) and the device number of the journal file (`s_journal_dev`)
+    ExternalJournaling([u8; 16], u32)
+}
+
+#[derive(Debug, Clone)]
 pub struct BigAllocSettings {
     /// size of cluster = 2^(10 + `log_block_size`) (only if `bigalloc`, otherwise, is equal to `log_block_size`)
     pub log_cluster_size: i32,
@@ -248,8 +262,8 @@ pub enum Feature64BitSettings {
 
 #[derive(Debug, Clone)]
 pub struct SparseSuperblockSettings {
-    /// corresponds to `COMPAT_RESIZE_INODE` (as per linux documentation, requires `RO_COMPAT_SPARSE_SUPER`)
-    pub compat_resize_inode: Option<()>,
+    /// corresponds to `COMPAT_RESIZE_INODE` (as per linux documentation, requires `RO_COMPAT_SPARSE_SUPER`).  The parameter corresponds to `s_reserved_gdt_blocks`
+    pub compat_resize_inode: Option<u16>,
 }
 
 #[derive(Debug, Clone)]

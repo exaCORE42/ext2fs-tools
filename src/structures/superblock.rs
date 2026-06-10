@@ -87,11 +87,10 @@ impl Revision {
 
 // TODO: THOROUGH REVIEW OF ALL THESE SETTINGS TO MAKE SURE THEY CORRESPOND TO CORRECT FEATURES
 
-// TODO: change Option<()> when done to bool
-
 /// features that this fs supports and their associated settings <https://docs.kernel.org/filesystems/ext4/super.html#super-compat>
 #[derive(Debug, Clone)]
 pub struct Features {
+    // TODO: what is s_overhead_blocks
     // miscellaneous settings
 
     /// the index of the first usable inode (non-reserved)
@@ -118,6 +117,8 @@ pub struct Features {
     pub journal: JournalingSettings,
     /// options with which to mount fs by default
     pub default_mount_options: DefaultMountOptions,
+    /// string of mount options
+    pub mount_options: [u8; 64],
     /// when the fs was created in UNIX time (seconds), **NOTE:** must fit within 40 bits!
     pub fs_creation_time: u64,
 
@@ -134,8 +135,16 @@ pub struct Features {
     pub flags: MiscellaneousFlags,
     /// corresponds to `s_raid_stride`.  # of blocks to write/read to/from disk before moving to another disk
     pub raid_stride: u16,
-    ///
+    /// raid stripe width
     pub raid_stripe_width: u32,
+    /// inode number of the lost+found directory
+    pub lost_and_found_inode: u32,
+
+    // TODO: investigate what values the encoding settings can have
+    /// characterset encoding for file names
+    pub encoding: u16,
+    /// flags for filename character set encoding
+    pub encoding_flags: u16,
 
     // compatible features (features can be supported or not)
 
@@ -143,102 +152,127 @@ pub struct Features {
     /// allows for blocks to be allocated to directory, the parameter is the number of blocks to preallocate for directories (corresponds to `s_prealloc_dir_blocks`) (not used in linux)
     pub compat_directory_preallocation: Option<u8>,
     /// linux kernel documentation doesn't say what this does
-    pub compat_imagic_inodes: Option<()>,
+    pub compat_imagic_inodes: bool,
 
     // NOTE: another compat feature in journal
 
     /// whether the filesystem supports extended attributes
-    pub compat_extended_attributes: Option<()>,
+    pub compat_extended_attributes: bool,
 
     // NOTE: additional compat feature in ro_compat_sparse_superblock
 
     /// has directory indices
     pub compat_directory_indices: Option<DirectoryIndexSettings>,
     /// lazy block group support
-    pub compat_lazy_block_groups: Option<()>,
+    pub compat_lazy_block_groups: bool,
     /// linux documentation doesn't give additional info about this
-    pub compat_exclude_inode: Option<()>,
+    pub compat_exclude_inode: bool,
     /// has an "exclude bitmap" (according to linux documentation)
-    pub compat_exclude_bitmap: Option<()>,
+    pub compat_exclude_bitmap: bool,
 
     // NOTE: additional compat feature in sparse_superblock
 
     /// fs supports 'fast commits'
-    pub compat_fast_commits: Option<()>,
-    /// whether an orphan file has been allocated
-    pub compat_orphan_file_allocated: Option<()>,
+    pub compat_fast_commits: bool,
+    /// whether an orphan file has been allocated.  The parameter corresponds to `s_orphan_file_inum`, the inode number of the orphan file
+    pub compat_orphan_file_allocated: Option<u32>,
 
     // incompatible features (features MUST be supported)
 
     // NOTE: another incompatible feature in journal
 
     /// compression is used
-    pub incompat_compression: Option<()>,
+    pub incompat_compression: bool,
     /// directory entry stores file type
-    pub incompat_filetype: Option<()>,
+    pub incompat_filetype: bool,
     /// corresponds to `INCOMPAT_RECOVER`, not sure what it does
-    pub incompat_recover: Option<()>,
+    pub incompat_recover: bool,
     /// fs uses meta block groups
-    pub incompat_meta_block_groups: Option<()>,
+    pub incompat_meta_block_groups: bool,
     /// fs uses extents
-    pub incompat_extents: Option<()>,
+    pub incompat_extents: bool,
     /// 64-bit mode
     pub incompat_64bit: Feature64BitSettings,
-    /// "multiple mount protection", protects fs from being mounted twice
-    pub incompat_mmp: Option<MmpSettings>,
-    /// flexible block groups
-    pub incompat_flex_bg: Option<()>,
+    /// flexible block groups.  groups multiple block groups's metadata together for faster loading <https://docs.kernel.org/filesystems/ext4/blockgroup.html>.  The parameter is `s_log_groups_per_flex` which is a number s.t. num groups in flex group = s^`s_log_groups_per_flex`
+    pub incompat_flex_bg: Option<u8>,
     /// inodes can store extended attribute info
-    pub incompat_ea_inode: Option<()>,
+    pub incompat_extended_attributes_inode: bool,
     /// corresponds to `INCOMPAT_DIRDATA`, not quite sure what it does
-    pub incompat_dirdata: Option<()>,
-    /// metadata checksum seed stored in superblock
-    pub incompat_csum_seed: Option<()>,
+    pub incompat_dirdata: bool,
     /// large directory support
-    pub incompat_large_dir: Option<()>,
+    pub incompat_large_dir: bool,
     /// small amounts of file data can be stored in inodes <https://docs.kernel.org/filesystems/ext4/inlinedata.html>
-    pub incompat_inline_data: Option<()>,
+    pub incompat_inline_data: bool,
     /// inodes can be encrypted, corresponds to `INCOMPAT_ENCRYPT`
-    pub incompat_encrypt: Option<()>,
+    pub incompat_encrypt: Option<EncryptionSettings>,
     /// directories can be case sensitive
-    pub incompat_casefold: Option<()>,
+    pub incompat_casefold: bool,
 
     // read only compatible features
 
     /// fs has stored file >= 2GB
-    pub ro_compat_large_file: Option<()>,
+    pub ro_compat_large_file: bool,
     /// no documentation present in the Linux docs
-    pub ro_compat_btree_dir: Option<()>,
+    pub ro_compat_btree_dir: bool,
     /// fs has file w/ size in terms of blocks
-    pub ro_compat_huge_file: Option<()>,
+    pub ro_compat_huge_file: bool,
     /// ext3 limit on subdir limit is NOT valid
-    pub ro_compat_dir_nlink: Option<()>,
+    pub ro_compat_dir_nlink: bool,
     /// fs has large inodes
-    pub ro_compat_large_inodes: Option<()>,
-    /// fs has a snapshot
-    pub ro_compat_has_snapshot: Option<()>,
+    pub ro_compat_large_inodes: bool,
     /// fs supports quotas? (linux docs dont specify)
-    pub ro_compat_quota: Option<()>,
+    pub ro_compat_quota: Option<QuotaSettings>,
     /// fs supports bigalloc <https://docs.kernel.org/filesystems/ext4/bigalloc.html>, extents tracked in clusters, not blocks
     pub ro_compat_bigalloc: Option<BigAllocSettings>,
     /// metadata checksumming features
     pub ro_compat_metadata_checksumming: MetadataChecksummingFeatures,
     /// 'fs supports replicas' (not supported by Linux)
-    pub ro_compat_replica: Option<()>,
+    pub ro_compat_replica: bool,
     /// fs is read-only
-    pub ro_compat_readonly: Option<()>,
-    /// corresponds to `RO_COMPAT_PROJECT`, not sure what it does
-    pub ro_compat_project: Option<()>,
+    pub ro_compat_readonly: bool,
+    /// corresponds to `RO_COMPAT_PROJECT`, not sure what it does.  the parameter corresponds to `s_prj_quota_inum`, which is the "inode that tracks project quotas"
+    pub ro_compat_project: Option<u32>,
     /// fs might have verity inodes <https://www.kernel.org/doc/html/latest/filesystems/ext4/verity.html>
-    pub ro_compat_verity: Option<()>,
+    pub ro_compat_verity: bool,
     /// orphans may exist <https://docs.kernel.org/filesystems/ext4/orphan.html>
-    pub ro_compat_orphan_present: Option<()>
+    pub ro_compat_orphan_present: bool
 }
 
 impl Features {
     pub fn get_value(&self) -> u32 {
         todo!()
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct QuotaSettings {
+    /// inode number for user quota file
+    pub user_quota_inode: u32,
+    /// inode number for group quota file
+    pub group_quota_inode: u32,
+}
+
+/// Snapshot settings.  is generic over u32 and u64 depending on mode
+#[derive(Debug, Clone)]
+pub struct SnapshotSettings<T> {
+    /// the inode # of the "active snapshot"
+    pub snapshot_inode_number: u32,
+    /// id of the snapshot
+    pub snapshot_id: u32,
+    /// number of blocks reserved for snapshot's use
+    pub reserved_blocks_count: T,
+    /// inode number of snapshot list
+    pub snapshot_list_inode: u32
+}
+
+#[derive(Debug, Clone)]
+pub struct EncryptionSettings {
+    /// "versioning level for encryption", not sure what this does...
+    pub encryption_level: u8,
+    /// the algorithms used for encryption.  WHY IS THIS NOT JUST A BITFLAG?!
+    pub encryption_algorithms: [EncryptionAlgorithms; 4],
+    /// salt
+    pub salt: [u8; 16],
 }
 
 #[derive(Debug, Clone)]
@@ -249,12 +283,13 @@ pub struct DirectoryIndexSettings {
     pub hash_version: HashVersion
 }
 
+/// multi mount protection settings that is generic for u32, u64 depending on mode
 #[derive(Debug, Clone)]
-pub struct MmpSettings {
+pub struct MmpSettings<T> {
     /// amount of time in seconds between MMP checking
     pub mmp_interval: u16,
     /// block number of block w/ MMP data
-    pub mmp_block: u64,
+    pub mmp_block: T,
 }
 
 #[derive(Debug, Clone)]
@@ -313,10 +348,51 @@ pub struct BigAllocSettings {
 }
 
 #[derive(Debug, Clone)]
+/// Error settings.  is generic over u32 and u64 depending on mode
+pub struct ErrorSettings<T> {
+    /// "number of errors seen", what does that mean?
+    pub error_count: u32,
+    /// time of last error of fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS
+    pub first_error_time: u64,
+    /// number of the inode that caused first error
+    pub first_error_inode: u32,
+    /// block that caused first error
+    pub first_error_block: T,
+    /// function where first error happened
+    pub first_error_function: [u8; 32],
+    /// line number where first error happened
+    pub first_error_line: u32,
+    /// error code of the first error
+    pub first_error_errcode: u8,
+    /// time of last error of fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS
+    pub last_error_time: u64,
+    /// number of the inode that caused last error
+    pub last_error_inode: u32,
+    /// block that caused last error
+    pub last_error_block: T,
+    /// function where last error happened
+    pub last_error_function: [u8; 32],
+    /// line number where last error happened
+    pub last_error_line: u32,
+    /// error code of the last error
+    pub last_error_errcode: u8,
+}
+
+#[derive(Debug, Clone)]
 pub enum Feature64BitSettings {
     Mode32Bit{
         /// 32-bit standard data
         standard_data: VariableSizedData<u32>,
+        /// "multiple mount protection", protects fs from being mounted twice
+        incompat_mmp: Option<MmpSettings<u32>>,
+
+        /// fs has a snapshot (not used in linux)
+        ro_compat_has_snapshot: Option<SnapshotSettings<u32>>,
+
+        error_settings: ErrorSettings<u32>,
+
+        /// amount of KiB written to fs total
+        kbytes_written: u32,
     },
     /// 64-bit mode
     Mode64Bit {
@@ -325,6 +401,17 @@ pub enum Feature64BitSettings {
 
         /// 64-bit standard data
         standard_data: VariableSizedData<u64>,
+
+        /// "multiple mount protection", protects fs from being mounted twice
+        incompat_mmp: Option<MmpSettings<u64>>,
+
+        /// fs has a snapshot (not used in linux)
+        ro_compat_has_snapshot: Option<SnapshotSettings<u64>>,
+
+        error_settings: ErrorSettings<u64>,
+
+        /// amount of KiB written to fs total
+        kbytes_written: u64,
     }
 }
 
@@ -345,16 +432,21 @@ pub enum SparseSuperblockOptions {
         /// block group ids of block groups that contain backup superblocks
         backup_block_groups: [u32; 2]
     }
-
 }
 
 #[derive(Debug, Clone)]
 pub enum MetadataChecksummingFeatures {
     None,
     /// group descriptors have checksums
-    GdtCsum(Option<()>),
-    /// fs supports metadata checksums, `RO_COMPAT_GDT_CSUM` must **NOT** be set
-    MetadataCsum(Option<()>)
+    GdtCsum,
+    /// fs supports metadata checksums (implies GDT_CSUM), `RO_COMPAT_GDT_CSUM` must **NOT** be set
+    MetadataCsum {
+        /// metadata checksum seed stored in superblock.  The parameter is the checksum seed, Linux docs say that it equals `crc32c(~0, original_fs_uuid)`
+        incompat_csum_seed: Option<u32>,
+
+        /// the checksum of the superblock
+        superblock_checksum: u32
+    }
 }
 
 /// settings that can be either 64 or 32 bit in the superblock depending on the mode
@@ -370,11 +462,11 @@ pub struct VariableSizedData<T> {
 
 #[derive(Debug, Clone)]
 pub struct CommonTimeSettings<T> {
-    /// time of last mount of fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS if on revision 2
+    /// time of last mount of fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS
     pub mount_time: T,
-    /// time of last write to fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS if on revision 2
+    /// time of last write to fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS
     pub write_time: T,
-    /// time of last check of the fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS if on revision 2
+    /// time of last check of the fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS
     pub last_check_time: T,
 }
 
@@ -409,4 +501,14 @@ bitflags! {
         /// test development code
         const TEST_DEVELOPMENT = 0x4;
     }
+}
+
+/// encryption algorithm options <https://docs.kernel.org/filesystems/ext4/super.html#super-encrypt>
+#[derive(Debug, Clone)]
+#[repr(u8)]
+pub enum EncryptionAlgorithms {
+    Invalid = 0,
+    Aes256Xts = 1,
+    Aes256Gcm = 2,
+    Aes256Cbc = 3,
 }

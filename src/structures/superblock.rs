@@ -1,8 +1,8 @@
-//! a module that defines an ext4 superblock as documented on <https://docs.kernel.org/filesystems/ext4/super.html>
-
-use std::primitive;
+//! a module that defines an ext4 superblock as documented on <https://docs.kernel.org/filesystems/ext4/super.html>.  <https://link.springer.com/content/pdf/10.1007/978-3-030-98467-0_2.pdf> might also be helpful
 
 use bitflags::bitflags;
+
+// TODO: are timestamps 40 bits even on non-64bit v2 fs?
 
 /// an abstraction of a superblock's data (not actually how the bits are laid out on disk)
 struct Superblock {
@@ -19,10 +19,6 @@ struct Superblock {
     pub blocks_per_group: u32,
     /// number of inodes per group
     pub inodes_per_group: u32,
-    /// time of last mount of fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS if 64-bit mode enabled (32 bits if 64-bit mode is not enabled)
-    pub mount_time: u64,
-    /// time of last write to fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS if 64-bit mode enabled (32 bits if 64-bit mode is not enabled)
-    pub write_time: u64,
     /// number of times the fs has been mounted since last check
     pub mount_count: u16,
     /// maximum number of times the fs can be mounted before having to be checked again
@@ -33,8 +29,6 @@ struct Superblock {
     pub error_policy: ErrorPolicy,
     /// revision and associated settings
     pub revision: Revision,
-    /// time of last check of the fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS if 64-bit mode enabled (32 bits if 64-bit mode is not enabled)
-    pub last_check_time: u64,
     /// maximum amount of time since last check before fs must be checked again
     pub check_interval: u32,
 
@@ -45,8 +39,6 @@ struct Superblock {
 
     // the default gid for reserved blocks
     pub default_reserved_gid: u16,
-    /// features and their corresponding settings
-    pub features: Features
 }
 
 bitflags! {
@@ -80,29 +72,17 @@ pub enum FsCreator {
 
 /// revision level and associated special settings <https://docs.kernel.org/filesystems/ext4/super.html#super-revision>
 pub enum Revision {
-    V1(VariableSizedData<u32>),
-    V2(RevisionV2SuperblockFields)
+    V1(VariableSizedData<u32>, CommonTimeSettings<u32>),
+    V2(Features)
 }
 
 impl Revision {
     pub fn get_value(&self) -> u32 {
         match self {
-            Revision::V1(_) => 0,
+            Revision::V1(_, _) => 0,
             Revision::V2(_) => 1
         }
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct RevisionV2SuperblockFields {
-    /// index of first non-reserved inode
-    pub first_nonreserved_inode: u32,
-    /// size of inode (bytes)
-    pub inode_size: u16,
-    /// the block group number that contains this superblock
-    pub current_block_group_number: u16,
-    /// features that this fs supports (or doesn't have to).  See documentation for `s_feature_compat` for more info
-    pub compatible_features: Features,
 }
 
 // TODO: THOROUGH REVIEW OF ALL THESE SETTINGS TO MAKE SURE THEY CORRESPOND TO CORRECT FEATURES
@@ -131,6 +111,32 @@ pub struct Features {
     /// inode number of last orphan file
     pub last_orphan_inode: u32,
 
+    pub sparse_superblock: SparseSuperblockOptions,
+
+    // TODO: ADD SETTINGS
+    /// whether filesystem has a journal
+    pub journal: JournalingSettings,
+    /// options with which to mount fs by default
+    pub default_mount_options: DefaultMountOptions,
+    /// when the fs was created in UNIX time (seconds), **NOTE:** must fit within 40 bits!
+    pub fs_creation_time: u64,
+
+    /// a set of time settings that have been extended to 40 bits for revision 2 (TODO: is this true?)
+    pub common_time_settings: CommonTimeSettings<u64>,
+
+    // NOTE: I think these are not specific to a particular feature?
+    /// all nodes have >= this many bytes
+    pub min_extra_inode_size: u16,
+    /// new inodes should have this many bytes
+    pub want_extra_inode_size: u16,
+
+    /// some 'miscellaneous flags'
+    pub flags: MiscellaneousFlags,
+    /// corresponds to `s_raid_stride`.  # of blocks to write/read to/from disk before moving to another disk
+    pub raid_stride: u16,
+    ///
+    pub raid_stripe_width: u32,
+
     // compatible features (features can be supported or not)
 
     // TODO: ADD SETTINGS
@@ -138,24 +144,25 @@ pub struct Features {
     pub compat_directory_preallocation: Option<u8>,
     /// linux kernel documentation doesn't say what this does
     pub compat_imagic_inodes: Option<()>,
-    // TODO: ADD SETTINGS
-    /// whether filesystem has a journal
-    pub compat_journal: JournalingSettings,
+
+    // NOTE: another compat feature in journal
+
     /// whether the filesystem supports extended attributes
     pub compat_extended_attributes: Option<()>,
 
     // NOTE: additional compat feature in ro_compat_sparse_superblock
 
     /// has directory indices
-    pub compat_directory_indices: Option<()>,
+    pub compat_directory_indices: Option<DirectoryIndexSettings>,
     /// lazy block group support
     pub compat_lazy_block_groups: Option<()>,
     /// linux documentation doesn't give additional info about this
     pub compat_exclude_inode: Option<()>,
     /// has an "exclude bitmap" (according to linux documentation)
     pub compat_exclude_bitmap: Option<()>,
-    /// has support for sparse superblock v2.  The field contains an array of the block group ids of 2 backup superblocks (the field corresponds to `s_backup_bgs`)
-    pub compat_sparse_superblock2: Option<[u32; 2]>,
+
+    // NOTE: additional compat feature in sparse_superblock
+
     /// fs supports 'fast commits'
     pub compat_fast_commits: Option<()>,
     /// whether an orphan file has been allocated
@@ -163,7 +170,7 @@ pub struct Features {
 
     // incompatible features (features MUST be supported)
 
-    // NOTE: another incompatible feature in compat_journal
+    // NOTE: another incompatible feature in journal
 
     /// compression is used
     pub incompat_compression: Option<()>,
@@ -177,8 +184,8 @@ pub struct Features {
     pub incompat_extents: Option<()>,
     /// 64-bit mode
     pub incompat_64bit: Feature64BitSettings,
-    /// "multiple mount protection"
-    pub incompat_mmp: Option<()>,
+    /// "multiple mount protection", protects fs from being mounted twice
+    pub incompat_mmp: Option<MmpSettings>,
     /// flexible block groups
     pub incompat_flex_bg: Option<()>,
     /// inodes can store extended attribute info
@@ -198,8 +205,6 @@ pub struct Features {
 
     // read only compatible features
 
-    /// uses sparse superblocks, i.e. only kept in groups with index = 0 or powers of 3, 5, 7
-    pub ro_compat_sparse_superblock: Option<SparseSuperblockSettings>,
     /// fs has stored file >= 2GB
     pub ro_compat_large_file: Option<()>,
     /// no documentation present in the Linux docs
@@ -237,13 +242,66 @@ impl Features {
 }
 
 #[derive(Debug, Clone)]
+pub struct DirectoryIndexSettings {
+    /// the hash seed for the HTREE (`s_hash_seed`)
+    pub hash_seed: [u32; 4],
+    /// the hash version
+    pub hash_version: HashVersion
+}
+
+#[derive(Debug, Clone)]
+pub struct MmpSettings {
+    /// amount of time in seconds between MMP checking
+    pub mmp_interval: u16,
+    /// block number of block w/ MMP data
+    pub mmp_block: u64,
+}
+
+#[derive(Debug, Clone)]
+#[repr(u8)]
+pub enum HashVersion {
+    Legacy = 0,
+    HalfMd4 = 1,
+    Tea = 2,
+    UnsignedLegacy = 3,
+    UnsignedHalfMd4 = 4,
+    UnsignedTea = 5
+}
+
+#[derive(Debug, Clone)]
+pub struct MetaBlockGroupsSettings {
+    /// block group number of the first block group using the meta block group scheme (i think... im not sure) <https://docs.kernel.org/filesystems/ext4/blockgroup.html>
+    pub first_meta_block_group: u32
+}
+
+#[derive(Debug, Clone)]
 pub enum JournalingSettings {
     /// `COMPAT_HAS_JOURNAL` is false, `INCOMPAT_JOURNAL_DEV` is false
     NoJournaling,
-    /// `COMPAT_HAS_JOURNAL` is true, `INCOMPAT_JOURNAL_DEV` is false, the parameter is the journal inode number (`s_journal_inum`)
-    InternalJournaling(u32),
-    /// `COMPAT_HAS_JOURNAL` is true, `INCOMPAT_JOURNAL_DEV` is true.  The parameters are the journal superblock uuid (`s_journal_uuid`) and the device number of the journal file (`s_journal_dev`)
-    ExternalJournaling([u8; 16], u32)
+    /// `COMPAT_HAS_JOURNAL` is true, `INCOMPAT_JOURNAL_DEV` is false
+    InternalJournaling {
+        /// the journal inode number (`s_journal_inum`)
+        journal_inum: u32,
+        backup_settings: JournalBackupSettings
+    },
+    /// `COMPAT_HAS_JOURNAL` is true, `INCOMPAT_JOURNAL_DEV` is true
+    ExternalJournaling {
+        /// the journal superblock uuid (`s_journal_uuid`)
+        journal_uuid: [u8; 16],
+        /// the device number of the journal file (`s_journal_dev`)
+        journal_device: u32,
+        backup_settings: JournalBackupSettings
+    }
+
+    // TODO: s_jnl_backup_type
+}
+
+#[derive(Debug, Clone)]
+pub struct JournalBackupSettings {
+    /// if is 0 or 1 then `journal_blocks` will contain a backup of the journal's blocks.  I'm a bit confused about this setting.  It corresponds to `s_jnl_backup_type`
+    pub journal_backup_type: u8,
+    /// backup copy of journal blocks and size
+    pub journal_blocks: [u32; 17]
 }
 
 #[derive(Debug, Clone)]
@@ -256,14 +314,38 @@ pub struct BigAllocSettings {
 
 #[derive(Debug, Clone)]
 pub enum Feature64BitSettings {
-    Mode32Bit(VariableSizedData<u32>),
-    Mode64Bit(VariableSizedData<u64>)
+    Mode32Bit{
+        /// 32-bit standard data
+        standard_data: VariableSizedData<u32>,
+    },
+    /// 64-bit mode
+    Mode64Bit {
+        /// the size of group descriptors in bytes (`s_desc_size`)
+        block_descriptor_size: u16,
+
+        /// 64-bit standard data
+        standard_data: VariableSizedData<u64>,
+    }
 }
 
+/// I think sparse_super2 and sparse_super are mutually exclusive (the wording on this site seems to imply that <https://man.he.net/man5/ext4>)
 #[derive(Debug, Clone)]
-pub struct SparseSuperblockSettings {
-    /// corresponds to `COMPAT_RESIZE_INODE` (as per linux documentation, requires `RO_COMPAT_SPARSE_SUPER`).  The parameter corresponds to `s_reserved_gdt_blocks`
-    pub compat_resize_inode: Option<u16>,
+pub enum SparseSuperblockOptions {
+    None,
+    /// uses sparse superblocks, i.e. only kept in groups with index = 0 or powers of 3, 5, 7
+    RoCompatSparseSuper {
+        /// corresponds to `COMPAT_RESIZE_INODE` (as per linux documentation, requires `RO_COMPAT_SPARSE_SUPER`).  The parameter corresponds to `s_reserved_gdt_blocks`
+        compat_resize_inode: Option<u16>,
+    },
+    /// has support for sparse superblock v2, only storing 2 backups of the superblock
+    CompatSparseSuper2 {
+        /// corresponds to `COMPAT_RESIZE_INODE` (as per linux documentation, requires `RO_COMPAT_SPARSE_SUPER`).  The parameter corresponds to `s_reserved_gdt_blocks`
+        compat_resize_inode: Option<u16>,
+
+        /// block group ids of block groups that contain backup superblocks
+        backup_block_groups: [u32; 2]
+    }
+
 }
 
 #[derive(Debug, Clone)]
@@ -284,4 +366,47 @@ pub struct VariableSizedData<T> {
     pub restricted_blocks_count: T,
     /// number of blocks that are currently free
     pub free_blocks_count: T,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommonTimeSettings<T> {
+    /// time of last mount of fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS if on revision 2
+    pub mount_time: T,
+    /// time of last write to fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS if on revision 2
+    pub write_time: T,
+    /// time of last check of the fs in seconds.  **NOTE:** THIS VALUE MUST FIT WITHIN 40 BITS if on revision 2
+    pub last_check_time: T,
+}
+
+bitflags! {
+    /// see <https://docs.kernel.org/filesystems/ext4/super.html#super-mountopts> for documentation about each option
+    #[derive(Clone, Debug, Copy)]
+    pub struct DefaultMountOptions: u32 {
+        const DEBUG = 0x1;
+        const BSDGROUPS = 0x2;
+        const XATTR_USER = 0x4;
+        const ACL = 0x8;
+        const UID16 = 0x10;
+        const JMODE_DATA = 0x20;
+        const JMODE_ORDERED = 0x40;
+        const JMODE_WBACK = 0x60;
+        const NOBARRIER = 0x100;
+        /// enabled by default in linux 3.18 (?)
+        const BLOCK_VALIDITY = 0x200;
+        const DISCARD = 0x400;
+        const NO_DELAYED_ALLOC = 0x800;
+    }
+}
+
+bitflags! {
+    /// some 'miscellaneous flags'. See <https://docs.kernel.org/filesystems/ext4/super.html#super-flags>
+    #[derive(Clone, Copy, Debug)]
+    pub struct MiscellaneousFlags: u32 {
+        /// directory hash is signed
+        const SIGNED_DIR_HASH = 0x1;
+        /// directory hash in unsigned
+        const UNSIGNED_DIR_HASH = 0x2;
+        /// test development code
+        const TEST_DEVELOPMENT = 0x4;
+    }
 }

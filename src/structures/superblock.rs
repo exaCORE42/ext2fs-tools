@@ -1,13 +1,10 @@
 //! a module that defines an ext4 superblock as documented on <https://docs.kernel.org/filesystems/ext4/super.html>.  <https://link.springer.com/content/pdf/10.1007/978-3-030-98467-0_2.pdf> might also be helpful
 
 use bitflags::bitflags;
-use crc::{CRC_32_ISCSI, Crc};
 
-use crate::write_le_ints;
+use crate::{CRC32C, write_le_ints};
 
 use std::io::Write;
-
-const CRC32C: Crc<u32> = Crc::<u32>::new(&CRC_32_ISCSI);
 
 // TODO: are timestamps 40 bits even on non-64bit v2 fs?
 
@@ -1226,7 +1223,7 @@ impl SuperblockData {
 
     /// gets an array of bytes of the superblock that does not include the checksum
     fn superblock_byte_array_no_checksum(&self) -> Result<Box<[u8; 1020]>, std::io::Error> {
-        fn array_u32_write(arr: &[u32], mut writer: &mut [u8]) -> Result<(), std::io::Error> {
+        fn array_u32_write(arr: &[u32], writer: &mut impl Write) -> Result<(), std::io::Error> {
             for i in arr {
                 writer.write_all(&i.to_le_bytes())?;
             }
@@ -1290,7 +1287,7 @@ impl SuperblockData {
             buf_mut,
             [self.journal_inum, self.journal_dev, self.last_orphan]
         );
-        array_u32_write(&self.hash_seed, buf_mut)?;
+        array_u32_write(&self.hash_seed, &mut buf_mut)?;
         write_le_ints!(
             buf_mut,
             [
@@ -1302,7 +1299,7 @@ impl SuperblockData {
                 self.mkfs_time
             ]
         );
-        array_u32_write(&self.jnl_blocks, buf_mut)?;
+        array_u32_write(&self.jnl_blocks, &mut buf_mut)?;
         write_le_ints!(
             buf_mut,
             [
@@ -1352,7 +1349,7 @@ impl SuperblockData {
                 self.overhead_blocks
             ]
         );
-        array_u32_write(&self.backup_bgs, buf_mut)?;
+        array_u32_write(&self.backup_bgs, &mut buf_mut)?;
         buf_mut.write_all(&self.encrypt_algos)?;
         buf_mut.write_all(&self.encrypt_pw_salt)?;
         write_le_ints!(
@@ -1374,7 +1371,7 @@ impl SuperblockData {
                 self.orphan_file_inum
             ]
         );
-        array_u32_write(&self.reserved, buf_mut)?;
+        array_u32_write(&self.reserved, &mut buf_mut)?;
         Ok(buffer)
     }
 
@@ -1385,7 +1382,7 @@ impl SuperblockData {
     }
 
     /// write the superblock's data to an object implementing the [Write] trait
-    pub fn write(&self, mut writer: impl Write) -> Result<(), std::io::Error> {
+    pub fn write(&self, writer: &mut impl Write) -> Result<(), std::io::Error> {
         writer.write_all(&*self.superblock_byte_array_no_checksum()?)?;
         writer.write_all(&self.checksum.to_le_bytes())?;
         Ok(())

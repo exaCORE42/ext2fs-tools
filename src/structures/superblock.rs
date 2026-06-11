@@ -81,7 +81,7 @@ pub enum FsCreator {
 /// revision level and associated special settings <https://docs.kernel.org/filesystems/ext4/super.html#super-revision>
 pub enum Revision {
     V1(BlocksCountSettings<u32>, CommonTimeSettings<u32>),
-    V2(Features),
+    V2(Box<Features>),
 }
 
 impl Revision {
@@ -326,15 +326,15 @@ pub struct MetaBlockGroupsSettings {
 #[derive(Debug, Clone)]
 pub enum JournalingSettings {
     /// `COMPAT_HAS_JOURNAL` is false, `INCOMPAT_JOURNAL_DEV` is false
-    NoJournaling,
+    None,
     /// `COMPAT_HAS_JOURNAL` is true, `INCOMPAT_JOURNAL_DEV` is false
-    InternalJournaling {
+    Internal {
         /// the journal inode number (`s_journal_inum`)
         journal_inum: u32,
         backup_settings: JournalBackupSettings,
     },
     /// `COMPAT_HAS_JOURNAL` is true, `INCOMPAT_JOURNAL_DEV` is true
-    ExternalJournaling {
+    External {
         /// the journal superblock uuid (`s_journal_uuid`)
         journal_uuid: [u8; 16],
         /// the device number of the journal file (`s_journal_dev`)
@@ -795,64 +795,65 @@ impl SuperblockData {
                 out.wtime = common_time_settings.write_time;
                 out.lastcheck = common_time_settings.last_check_time;
             }
-            Revision::V2(Features {
-                first_inode,
-                inode_size,
-                block_group_number,
-                volume_uuid,
-                volume_name,
-                last_mounted,
-                file_preallocation,
-                sparse_superblock,
-                journal,
-                default_mount_options,
-                mount_options,
-                fs_creation_time,
-                common_time_settings,
-                min_extra_inode_size,
-                want_extra_inode_size,
-                flags,
-                raid_stride,
-                raid_stripe_width,
-                lost_and_found_inode,
-                encoding,
-                encoding_flags,
-                compat_directory_preallocation,
-                compat_imagic_inodes,
-                compat_extended_attributes,
-                compat_directory_indices,
-                compat_lazy_block_groups,
-                compat_exclude_inode,
-                compat_exclude_bitmap,
-                compat_fast_commits,
-                compat_orphan_file_allocated,
-                incompat_compression,
-                incompat_filetype,
-                incompat_recover,
-                incompat_meta_block_groups,
-                incompat_extents,
-                incompat_64bit,
-                incompat_flex_bg,
-                incompat_extended_attributes_inode,
-                incompat_dirdata,
-                incompat_large_dir,
-                incompat_inline_data,
-                incompat_encrypt,
-                incompat_casefold,
-                ro_compat_large_file,
-                ro_compat_btree_dir,
-                ro_compat_huge_file,
-                ro_compat_dir_nlink,
-                ro_compat_large_inodes,
-                ro_compat_quota,
-                ro_compat_bigalloc,
-                ro_compat_metadata_checksumming,
-                ro_compat_replica,
-                ro_compat_readonly,
-                ro_compat_project,
-                ro_compat_verity,
-                ro_compat_orphan_present,
-            }) => {
+            Revision::V2(features) => {
+                let Features {
+                    first_inode,
+                    inode_size,
+                    block_group_number,
+                    volume_uuid,
+                    volume_name,
+                    last_mounted,
+                    file_preallocation,
+                    sparse_superblock,
+                    journal,
+                    default_mount_options,
+                    mount_options,
+                    fs_creation_time,
+                    common_time_settings,
+                    min_extra_inode_size,
+                    want_extra_inode_size,
+                    flags,
+                    raid_stride,
+                    raid_stripe_width,
+                    lost_and_found_inode,
+                    encoding,
+                    encoding_flags,
+                    compat_directory_preallocation,
+                    compat_imagic_inodes,
+                    compat_extended_attributes,
+                    compat_directory_indices,
+                    compat_lazy_block_groups,
+                    compat_exclude_inode,
+                    compat_exclude_bitmap,
+                    compat_fast_commits,
+                    compat_orphan_file_allocated,
+                    incompat_compression,
+                    incompat_filetype,
+                    incompat_recover,
+                    incompat_meta_block_groups,
+                    incompat_extents,
+                    incompat_64bit,
+                    incompat_flex_bg,
+                    incompat_extended_attributes_inode,
+                    incompat_dirdata,
+                    incompat_large_dir,
+                    incompat_inline_data,
+                    incompat_encrypt,
+                    incompat_casefold,
+                    ro_compat_large_file,
+                    ro_compat_btree_dir,
+                    ro_compat_huge_file,
+                    ro_compat_dir_nlink,
+                    ro_compat_large_inodes,
+                    ro_compat_quota,
+                    ro_compat_bigalloc,
+                    ro_compat_metadata_checksumming,
+                    ro_compat_replica,
+                    ro_compat_readonly,
+                    ro_compat_project,
+                    ro_compat_verity,
+                    ro_compat_orphan_present,
+                } = &**features;
                 out.first_ino = *first_inode;
                 out.inode_size = *inode_size;
                 out.block_group_nr = *block_group_number;
@@ -860,7 +861,7 @@ impl SuperblockData {
                 out.volume_name = *volume_name;
                 out.last_mounted = *last_mounted;
                 out.prealloc_blocks = *file_preallocation;
-                out.mount_opts = mount_options.clone();
+                out.mount_opts = *mount_options;
                 out.default_mount_opts = default_mount_options.bits();
                 out.min_extra_isize = *min_extra_inode_size;
                 out.want_extra_isize = *want_extra_inode_size;
@@ -902,13 +903,13 @@ impl SuperblockData {
                             out.feature_compat &= 0x10;
                             out.reserved_gdt_blocks = *reserved_gdt_blocks;
                         }
-                        out.backup_bgs = backup_block_groups.clone();
+                        out.backup_bgs = *backup_block_groups;
                     }
                 }
 
                 match journal {
-                    JournalingSettings::NoJournaling => (),
-                    JournalingSettings::InternalJournaling {
+                    JournalingSettings::None => (),
+                    JournalingSettings::Internal {
                         journal_inum,
                         backup_settings,
                     } => {
@@ -919,7 +920,7 @@ impl SuperblockData {
                         out.jnl_backup_type = backup_settings.journal_backup_type;
                         out.jnl_blocks = backup_settings.journal_blocks;
                     }
-                    JournalingSettings::ExternalJournaling {
+                    JournalingSettings::External {
                         journal_uuid,
                         journal_device,
                         backup_settings,
@@ -927,7 +928,7 @@ impl SuperblockData {
                         out.feature_compat &= 0x4;
                         out.feature_incompat &= 0x8;
 
-                        out.journal_uuid = journal_uuid.clone();
+                        out.journal_uuid = *journal_uuid;
                         out.journal_dev = *journal_device;
                         out.jnl_backup_type = backup_settings.journal_backup_type;
                         out.jnl_blocks = backup_settings.journal_blocks;
@@ -950,7 +951,7 @@ impl SuperblockData {
                 if let Some(index_settings) = compat_directory_indices {
                     out.feature_compat &= 0x20;
 
-                    out.hash_seed = index_settings.hash_seed.clone();
+                    out.hash_seed = index_settings.hash_seed;
                     out.def_hash_version = index_settings.hash_version.clone() as u8;
                 }
 
@@ -1037,14 +1038,14 @@ impl SuperblockData {
                         out.first_error_time_hi = (error_settings.first_error_time >> 32) as u8;
                         out.first_error_ino = error_settings.first_error_inode;
                         out.first_error_block = error_settings.first_error_block as u64;
-                        out.first_error_func = error_settings.first_error_function.clone();
+                        out.first_error_func = error_settings.first_error_function;
                         out.first_error_line = error_settings.first_error_line;
                         out.first_error_errcode = error_settings.first_error_errcode;
                         out.last_error_time = error_settings.last_error_time as u32;
                         out.last_error_time_hi = (error_settings.last_error_time >> 32) as u8;
                         out.last_error_ino = error_settings.last_error_inode;
                         out.last_error_block = error_settings.last_error_block as u64;
-                        out.last_error_func = error_settings.last_error_function.clone();
+                        out.last_error_func = error_settings.last_error_function;
                         out.last_error_line = error_settings.last_error_line;
                         out.last_error_errcode = error_settings.last_error_errcode;
 
@@ -1088,14 +1089,14 @@ impl SuperblockData {
                         out.first_error_time_hi = (error_settings.first_error_time >> 32) as u8;
                         out.first_error_ino = error_settings.first_error_inode;
                         out.first_error_block = error_settings.first_error_block;
-                        out.first_error_func = error_settings.first_error_function.clone();
+                        out.first_error_func = error_settings.first_error_function;
                         out.first_error_line = error_settings.first_error_line;
                         out.first_error_errcode = error_settings.first_error_errcode;
                         out.last_error_time = error_settings.last_error_time as u32;
                         out.last_error_time_hi = (error_settings.last_error_time >> 32) as u8;
                         out.last_error_ino = error_settings.last_error_inode;
                         out.last_error_block = error_settings.last_error_block;
-                        out.last_error_func = error_settings.last_error_function.clone();
+                        out.last_error_func = error_settings.last_error_function;
                         out.last_error_line = error_settings.last_error_line;
                         out.last_error_errcode = error_settings.last_error_errcode;
 

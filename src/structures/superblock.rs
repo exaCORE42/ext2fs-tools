@@ -57,30 +57,31 @@ bitflags! {
 pub enum ErrorPolicy {
     Continue = 1,
     MountReadOnly = 2,
-    KernelPanic = 3
+    KernelPanic = 3,
 }
 
 /// the creator of the file system
+#[derive(Debug, Clone)]
 #[repr(u32)]
 pub enum FsCreator {
     Linux = 0,
     Hurd = 1,
     Masix = 2,
     FreeBSD = 3,
-    Lites = 4
+    Lites = 4,
 }
 
 /// revision level and associated special settings <https://docs.kernel.org/filesystems/ext4/super.html#super-revision>
 pub enum Revision {
-    V1(VariableSizedData<u32>, CommonTimeSettings<u32>),
-    V2(Features)
+    V1(BlocksCountSettings<u32>, CommonTimeSettings<u32>),
+    V2(Features),
 }
 
 impl Revision {
     pub fn get_value(&self) -> u32 {
         match self {
             Revision::V1(_, _) => 0,
-            Revision::V2(_) => 1
+            Revision::V2(_) => 1,
         }
     }
 }
@@ -92,13 +93,12 @@ impl Revision {
 pub struct Features {
     // TODO: what is s_overhead_blocks
     // miscellaneous settings
-
     /// the index of the first usable inode (non-reserved)
     pub first_inode: u32,
     /// size of inodes in bytes
-    pub inode_size: u32,
+    pub inode_size: u16,
     /// the index of the block group that holds this superblock
-    pub block_group_number: u32,
+    pub block_group_number: u16,
     /// uuid for the volume
     pub volume_uuid: [u8; 16],
     /// label for the volume
@@ -107,8 +107,6 @@ pub struct Features {
     pub last_mounted: [u8; 64],
     /// number of blocks to preallocate for new files (not used in linux)
     pub file_preallocation: u8,
-    /// inode number of last orphan file
-    pub last_orphan_inode: u32,
 
     pub sparse_superblock: SparseSuperblockOptions,
 
@@ -155,12 +153,10 @@ pub struct Features {
     pub compat_imagic_inodes: bool,
 
     // NOTE: another compat feature in journal
-
     /// whether the filesystem supports extended attributes
     pub compat_extended_attributes: bool,
 
     // NOTE: additional compat feature in ro_compat_sparse_superblock
-
     /// has directory indices
     pub compat_directory_indices: Option<DirectoryIndexSettings>,
     /// lazy block group support
@@ -171,18 +167,16 @@ pub struct Features {
     pub compat_exclude_bitmap: bool,
 
     // NOTE: additional compat feature in sparse_superblock
-
     /// fs supports 'fast commits'
     pub compat_fast_commits: bool,
-    /// whether an orphan file has been allocated.  The parameter corresponds to `s_orphan_file_inum`, the inode number of the orphan file
-    pub compat_orphan_file_allocated: Option<u32>,
+    /// whether an orphan file has been allocated
+    pub compat_orphan_file_allocated: OrphanSettings,
 
     // incompatible features (features MUST be supported)
 
     // NOTE: another incompatible feature in journal
-
-    /// compression is used
-    pub incompat_compression: bool,
+    /// compression is used.  The parameter corresponds to `s_algorithm_usage_bitmap` <https://www.nongnu.org/ext2-doc/ext2.html#s-algo-bitmap>, which is a bitmap of compression algorithms used (this field is unused in e2fsprogs and linux)
+    pub incompat_compression: Option<CompressionAlgorithms>,
     /// directory entry stores file type
     pub incompat_filetype: bool,
     /// corresponds to `INCOMPAT_RECOVER`, not sure what it does
@@ -209,7 +203,6 @@ pub struct Features {
     pub incompat_casefold: bool,
 
     // read only compatible features
-
     /// fs has stored file >= 2GB
     pub ro_compat_large_file: bool,
     /// no documentation present in the Linux docs
@@ -235,13 +228,27 @@ pub struct Features {
     /// fs might have verity inodes <https://www.kernel.org/doc/html/latest/filesystems/ext4/verity.html>
     pub ro_compat_verity: bool,
     /// orphans may exist <https://docs.kernel.org/filesystems/ext4/orphan.html>
-    pub ro_compat_orphan_present: bool
+    pub ro_compat_orphan_present: bool,
 }
 
 impl Features {
     pub fn get_value(&self) -> u32 {
         todo!()
     }
+}
+
+#[derive(Debug, Clone)]
+pub enum OrphanSettings {
+    /// an orphan file has not been allocated
+    NoOrphanFile {
+        /// inode number of last orphan inode
+        last_orphan_inode: u32,
+    },
+    /// an orphan file has been allocated
+    OrphanFile {
+        /// corresponds to `s_orphan_file_inum`, the inode number of the orphan file
+        orphan_file_inode: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -262,7 +269,7 @@ pub struct SnapshotSettings<T> {
     /// number of blocks reserved for snapshot's use
     pub reserved_blocks_count: T,
     /// inode number of snapshot list
-    pub snapshot_list_inode: u32
+    pub snapshot_list_inode: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -280,7 +287,7 @@ pub struct DirectoryIndexSettings {
     /// the hash seed for the HTREE (`s_hash_seed`)
     pub hash_seed: [u32; 4],
     /// the hash version
-    pub hash_version: HashVersion
+    pub hash_version: HashVersion,
 }
 
 /// multi mount protection settings that is generic for u32, u64 depending on mode
@@ -300,13 +307,13 @@ pub enum HashVersion {
     Tea = 2,
     UnsignedLegacy = 3,
     UnsignedHalfMd4 = 4,
-    UnsignedTea = 5
+    UnsignedTea = 5,
 }
 
 #[derive(Debug, Clone)]
 pub struct MetaBlockGroupsSettings {
     /// block group number of the first block group using the meta block group scheme (i think... im not sure) <https://docs.kernel.org/filesystems/ext4/blockgroup.html>
-    pub first_meta_block_group: u32
+    pub first_meta_block_group: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -317,7 +324,7 @@ pub enum JournalingSettings {
     InternalJournaling {
         /// the journal inode number (`s_journal_inum`)
         journal_inum: u32,
-        backup_settings: JournalBackupSettings
+        backup_settings: JournalBackupSettings,
     },
     /// `COMPAT_HAS_JOURNAL` is true, `INCOMPAT_JOURNAL_DEV` is true
     ExternalJournaling {
@@ -325,10 +332,8 @@ pub enum JournalingSettings {
         journal_uuid: [u8; 16],
         /// the device number of the journal file (`s_journal_dev`)
         journal_device: u32,
-        backup_settings: JournalBackupSettings
-    }
-
-    // TODO: s_jnl_backup_type
+        backup_settings: JournalBackupSettings,
+    }, // TODO: s_jnl_backup_type
 }
 
 #[derive(Debug, Clone)]
@@ -336,13 +341,13 @@ pub struct JournalBackupSettings {
     /// if is 0 or 1 then `journal_blocks` will contain a backup of the journal's blocks.  I'm a bit confused about this setting.  It corresponds to `s_jnl_backup_type`
     pub journal_backup_type: u8,
     /// backup copy of journal blocks and size
-    pub journal_blocks: [u32; 17]
+    pub journal_blocks: [u32; 17],
 }
 
 #[derive(Debug, Clone)]
 pub struct BigAllocSettings {
     /// size of cluster = 2^(10 + `log_block_size`) (only if `bigalloc`, otherwise, is equal to `log_block_size`)
-    pub log_cluster_size: i32,
+    pub log_cluster_size: u32,
     /// clusters in a group, is equal to `blocks_per_group` unless `bigalloc` is enabled
     pub clusters_per_group: u32,
 }
@@ -380,9 +385,9 @@ pub struct ErrorSettings<T> {
 
 #[derive(Debug, Clone)]
 pub enum Feature64BitSettings {
-    Mode32Bit{
+    Mode32Bit {
         /// 32-bit standard data
-        standard_data: VariableSizedData<u32>,
+        standard_data: BlocksCountSettings<u32>,
         /// "multiple mount protection", protects fs from being mounted twice
         incompat_mmp: Option<MmpSettings<u32>>,
 
@@ -400,7 +405,7 @@ pub enum Feature64BitSettings {
         block_descriptor_size: u16,
 
         /// 64-bit standard data
-        standard_data: VariableSizedData<u64>,
+        standard_data: BlocksCountSettings<u64>,
 
         /// "multiple mount protection", protects fs from being mounted twice
         incompat_mmp: Option<MmpSettings<u64>>,
@@ -412,7 +417,7 @@ pub enum Feature64BitSettings {
 
         /// amount of KiB written to fs total
         kbytes_written: u64,
-    }
+    },
 }
 
 /// I think sparse_super2 and sparse_super are mutually exclusive (the wording on this site seems to imply that <https://man.he.net/man5/ext4>)
@@ -430,8 +435,8 @@ pub enum SparseSuperblockOptions {
         compat_resize_inode: Option<u16>,
 
         /// block group ids of block groups that contain backup superblocks
-        backup_block_groups: [u32; 2]
-    }
+        backup_block_groups: [u32; 2],
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -443,15 +448,12 @@ pub enum MetadataChecksummingFeatures {
     MetadataCsum {
         /// metadata checksum seed stored in superblock.  The parameter is the checksum seed, Linux docs say that it equals `crc32c(~0, original_fs_uuid)`
         incompat_csum_seed: Option<u32>,
-
-        /// the checksum of the superblock
-        superblock_checksum: u32
-    }
+    },
 }
 
 /// settings that can be either 64 or 32 bit in the superblock depending on the mode
 #[derive(Debug, Clone)]
-pub struct VariableSizedData<T> {
+pub struct BlocksCountSettings<T> {
     /// number of blocks in fs
     pub blocks_count: T,
     /// number of blocks that only superuser can use
@@ -511,4 +513,710 @@ pub enum EncryptionAlgorithms {
     Aes256Xts = 1,
     Aes256Gcm = 2,
     Aes256Cbc = 3,
+}
+
+bitflags! {
+    /// Compression algorithms that can be used <https://www.nongnu.org/ext2-doc/ext2.html#s-algo-bitmap>
+    #[derive(Debug, Clone, Copy)]
+    pub struct CompressionAlgorithms: u32 {
+        const LZV1 = 0x1;
+        const LZRW3A = 0x2;
+        const GZIP = 0x4;
+        const BZIP2 = 0x8;
+        const LZO = 0x10;
+    }
+}
+
+// structs and methods that correspond to how the superblock data is laid out on disk
+
+/// a struct that represents the data of the Superblock as it is laid out on disk <https://docs.kernel.org/filesystems/ext4/super.html>
+#[derive(Debug, Clone)]
+struct SuperblockData {
+    pub inodes_count: u32,
+    pub blocks_count_lo: u32,
+    pub r_blocks_count_lo: u32,
+    pub free_blocks_count_lo: u32,
+    pub free_inodes_count: u32,
+    pub first_data_block: u32,
+    pub log_block_size: u32,
+    pub log_cluster_size: u32,
+    pub blocks_per_group: u32,
+    pub clusters_per_group: u32,
+    pub inodes_per_group: u32,
+    pub mtime: u32,
+    pub wtime: u32,
+    pub mnt_count: u16,
+    pub max_mnt_count: u16,
+    /// magic number, should always be 0xef53
+    pub magic: u16,
+    pub state: u16,
+    pub errors: u16,
+    pub minor_rev_level: u16,
+    pub lastcheck: u32,
+    pub checkinterval: u32,
+    pub creator_os: u32,
+    pub rev_level: u32,
+    pub def_resuid: u16,
+    pub def_resgid: u16,
+    pub first_ino: u32,
+    pub inode_size: u16,
+    pub block_group_nr: u16,
+    pub feature_compat: u32,
+    pub feature_incompat: u32,
+    pub feature_ro_compat: u32,
+    pub uuid: [u8; 16],
+    pub volume_name: [u8; 16],
+    pub last_mounted: [u8; 64],
+    pub algorithm_usage_bitmap: u32,
+    pub prealloc_blocks: u8,
+    pub prealloc_dir_blocks: u8,
+    pub reserved_gdt_blocks: u16,
+    pub journal_uuid: [u8; 16],
+    pub journal_inum: u32,
+    pub journal_dev: u32,
+    pub last_orphan: u32,
+    pub hash_seed: [u32; 4],
+    pub def_hash_version: u8,
+    pub jnl_backup_type: u8,
+    pub desc_size: u16,
+    pub default_mount_opts: u32,
+    pub first_meta_bg: u32,
+    pub mkfs_time: u32,
+    pub jnl_blocks: [u32; 17],
+    pub blocks_count_hi: u32,
+    pub r_blocks_count_hi: u32,
+    pub free_blocks_count_hi: u32,
+    pub min_extra_isize: u16,
+    pub want_extra_isize: u16,
+    pub flags: u32,
+    pub raid_stride: u16,
+    pub mmp_interval: u16,
+    pub mmp_block: u64,
+    pub raid_stripe_width: u32,
+    pub log_groups_per_flex: u8,
+    pub checksum_type: u8,
+    pub encryption_level: u8,
+    /// padding
+    pub reserved_pad: u8,
+    pub kbytes_written: u64,
+    pub snapshot_inum: u32,
+    pub snapshot_id: u32,
+    pub snapshot_r_blocks_count: u64,
+    pub snapshot_list: u32,
+    pub error_count: u32,
+    pub first_error_time: u32,
+    pub first_error_ino: u32,
+    pub first_error_block: u64,
+    pub first_error_func: [u8; 32],
+    pub first_error_line: u32,
+    pub last_error_time: u32,
+    pub last_error_ino: u32,
+    pub last_error_line: u32,
+    pub last_error_block: u64,
+    pub last_error_func: [u8; 32],
+    pub mount_opts: [u8; 64],
+    pub usr_quota_inum: u32,
+    pub grp_quota_inum: u32,
+    pub overhead_blocks: u32,
+    pub backup_bgs: [u32; 2],
+    pub encrypt_algos: [u8; 4],
+    pub encrypt_pw_salt: [u8; 16],
+    pub lpf_ino: u32,
+    pub prj_quota_inum: u32,
+    pub checksum_seed: u32,
+    pub wtime_hi: u8,
+    pub mtime_hi: u8,
+    pub mkfs_time_hi: u8,
+    pub lastcheck_hi: u8,
+    pub first_error_time_hi: u8,
+    pub last_error_time_hi: u8,
+    pub first_error_errcode: u8,
+    pub last_error_errcode: u8,
+    pub encoding: u16,
+    pub encoding_flags: u16,
+    pub orphan_file_inum: u32,
+    /// padding
+    pub reserved: [u32; 94],
+    pub checksum: u32,
+}
+
+impl Default for SuperblockData {
+    fn default() -> Self {
+        Self {
+            inodes_count: Default::default(),
+            blocks_count_lo: Default::default(),
+            r_blocks_count_lo: Default::default(),
+            free_blocks_count_lo: Default::default(),
+            free_inodes_count: Default::default(),
+            first_data_block: Default::default(),
+            log_block_size: Default::default(),
+            log_cluster_size: Default::default(),
+            blocks_per_group: Default::default(),
+            inodes_per_group: Default::default(),
+            mtime: Default::default(),
+            wtime: Default::default(),
+            mnt_count: Default::default(),
+            max_mnt_count: Default::default(),
+            magic: Default::default(),
+            state: Default::default(),
+            errors: Default::default(),
+            minor_rev_level: Default::default(),
+            lastcheck: Default::default(),
+            checkinterval: Default::default(),
+            creator_os: Default::default(),
+            rev_level: Default::default(),
+            def_resuid: Default::default(),
+            def_resgid: Default::default(),
+            first_ino: Default::default(),
+            inode_size: Default::default(),
+            block_group_nr: Default::default(),
+            feature_compat: Default::default(),
+            feature_incompat: Default::default(),
+            feature_ro_compat: Default::default(),
+            uuid: Default::default(),
+            volume_name: Default::default(),
+            last_mounted: [0; 64],
+            algorithm_usage_bitmap: Default::default(),
+            prealloc_blocks: Default::default(),
+            prealloc_dir_blocks: Default::default(),
+            reserved_gdt_blocks: Default::default(),
+            journal_uuid: Default::default(),
+            journal_inum: Default::default(),
+            journal_dev: Default::default(),
+            last_orphan: Default::default(),
+            hash_seed: Default::default(),
+            def_hash_version: Default::default(),
+            jnl_backup_type: Default::default(),
+            desc_size: Default::default(),
+            default_mount_opts: Default::default(),
+            first_meta_bg: Default::default(),
+            mkfs_time: Default::default(),
+            jnl_blocks: Default::default(),
+            blocks_count_hi: Default::default(),
+            r_blocks_count_hi: Default::default(),
+            free_blocks_count_hi: Default::default(),
+            min_extra_isize: Default::default(),
+            want_extra_isize: Default::default(),
+            flags: Default::default(),
+            raid_stride: Default::default(),
+            mmp_interval: Default::default(),
+            mmp_block: Default::default(),
+            raid_stripe_width: Default::default(),
+            log_groups_per_flex: Default::default(),
+            // only valid value is 1 according to Linux docs
+            checksum_type: 1,
+            encryption_level: Default::default(),
+            reserved_pad: Default::default(),
+            kbytes_written: Default::default(),
+            snapshot_inum: Default::default(),
+            snapshot_id: Default::default(),
+            snapshot_r_blocks_count: Default::default(),
+            snapshot_list: Default::default(),
+            error_count: Default::default(),
+            first_error_time: Default::default(),
+            first_error_ino: Default::default(),
+            first_error_block: Default::default(),
+            first_error_func: Default::default(),
+            first_error_line: Default::default(),
+            last_error_time: Default::default(),
+            last_error_ino: Default::default(),
+            last_error_line: Default::default(),
+            last_error_block: Default::default(),
+            last_error_func: Default::default(),
+            mount_opts: [0; 64],
+            usr_quota_inum: Default::default(),
+            grp_quota_inum: Default::default(),
+            overhead_blocks: Default::default(),
+            backup_bgs: Default::default(),
+            encrypt_algos: Default::default(),
+            encrypt_pw_salt: Default::default(),
+            lpf_ino: Default::default(),
+            prj_quota_inum: Default::default(),
+            checksum_seed: Default::default(),
+            wtime_hi: Default::default(),
+            mtime_hi: Default::default(),
+            mkfs_time_hi: Default::default(),
+            lastcheck_hi: Default::default(),
+            first_error_time_hi: Default::default(),
+            last_error_time_hi: Default::default(),
+            first_error_errcode: Default::default(),
+            last_error_errcode: Default::default(),
+            encoding: Default::default(),
+            encoding_flags: Default::default(),
+            orphan_file_inum: Default::default(),
+            reserved: [0; 94],
+            checksum: Default::default(),
+            clusters_per_group: Default::default(),
+        }
+    }
+}
+
+impl SuperblockData {
+    pub fn from_superblock(superblock: &Superblock) -> Self {
+        let mut out = SuperblockData {
+            // fields that don't vary based on features
+            inodes_count: superblock.inodes_count,
+            free_inodes_count: superblock.free_inodes_count,
+            first_data_block: superblock.first_data_block,
+            log_block_size: superblock.log_block_size,
+            blocks_per_group: superblock.blocks_per_group,
+            inodes_per_group: superblock.inodes_per_group,
+            mnt_count: superblock.mount_count,
+            max_mnt_count: superblock.max_mount_count,
+            state: superblock.state.bits(),
+            errors: superblock.error_policy as u16,
+            rev_level: superblock.revision.get_value(),
+            // minor revision level is always 0
+            minor_rev_level: 0u16,
+            checkinterval: superblock.check_interval,
+            creator_os: superblock.creator_os.clone() as u32,
+            def_resuid: superblock.default_reserved_uid,
+            def_resgid: superblock.default_reserved_gid,
+            magic: 0xef53,
+            ..SuperblockData::default()
+        };
+
+        match &superblock.revision {
+            Revision::V1(blocks_count_settings, common_time_settings) => {
+                // set blocks counts
+                out.blocks_count_lo = blocks_count_settings.blocks_count;
+                out.r_blocks_count_lo = blocks_count_settings.restricted_blocks_count;
+                out.free_blocks_count_lo = blocks_count_settings.free_blocks_count;
+
+                // set time fields
+                out.mtime = common_time_settings.mount_time;
+                out.wtime = common_time_settings.write_time;
+                out.lastcheck = common_time_settings.last_check_time;
+            }
+            Revision::V2(Features {
+                first_inode,
+                inode_size,
+                block_group_number,
+                volume_uuid,
+                volume_name,
+                last_mounted,
+                file_preallocation,
+                sparse_superblock,
+                journal,
+                default_mount_options,
+                mount_options,
+                fs_creation_time,
+                common_time_settings,
+                min_extra_inode_size,
+                want_extra_inode_size,
+                flags,
+                raid_stride,
+                raid_stripe_width,
+                lost_and_found_inode,
+                encoding,
+                encoding_flags,
+                compat_directory_preallocation,
+                compat_imagic_inodes,
+                compat_extended_attributes,
+                compat_directory_indices,
+                compat_lazy_block_groups,
+                compat_exclude_inode,
+                compat_exclude_bitmap,
+                compat_fast_commits,
+                compat_orphan_file_allocated,
+                incompat_compression,
+                incompat_filetype,
+                incompat_recover,
+                incompat_meta_block_groups,
+                incompat_extents,
+                incompat_64bit,
+                incompat_flex_bg,
+                incompat_extended_attributes_inode,
+                incompat_dirdata,
+                incompat_large_dir,
+                incompat_inline_data,
+                incompat_encrypt,
+                incompat_casefold,
+                ro_compat_large_file,
+                ro_compat_btree_dir,
+                ro_compat_huge_file,
+                ro_compat_dir_nlink,
+                ro_compat_large_inodes,
+                ro_compat_quota,
+                ro_compat_bigalloc,
+                ro_compat_metadata_checksumming,
+                ro_compat_replica,
+                ro_compat_readonly,
+                ro_compat_project,
+                ro_compat_verity,
+                ro_compat_orphan_present,
+            }) => {
+                out.first_ino = *first_inode;
+                out.inode_size = *inode_size;
+                out.block_group_nr = *block_group_number;
+                out.uuid = *volume_uuid;
+                out.volume_name = *volume_name;
+                out.last_mounted = *last_mounted;
+                out.prealloc_blocks = *file_preallocation;
+                out.mount_opts = mount_options.clone();
+                out.default_mount_opts = default_mount_options.bits();
+                out.min_extra_isize = *min_extra_inode_size;
+                out.want_extra_isize = *want_extra_inode_size;
+                out.flags = flags.bits();
+                out.raid_stride = *raid_stride;
+                out.raid_stripe_width = *raid_stripe_width;
+                out.lpf_ino = *lost_and_found_inode;
+                out.encoding = *encoding;
+                out.encoding_flags = *encoding_flags;
+
+                // time data
+                out.mtime = common_time_settings.mount_time as u32;
+                out.mtime_hi = (common_time_settings.mount_time >> 32) as u8;
+                out.wtime = common_time_settings.write_time as u32;
+                out.wtime_hi = (common_time_settings.write_time >> 32) as u8;
+                out.lastcheck = common_time_settings.last_check_time as u32;
+                out.lastcheck_hi = (common_time_settings.last_check_time >> 32) as u8;
+                out.mkfs_time = *fs_creation_time as u32;
+                out.mkfs_time_hi = (*fs_creation_time >> 32) as u8;
+
+                // features
+                match sparse_superblock {
+                    SparseSuperblockOptions::None => (),
+                    SparseSuperblockOptions::RoCompatSparseSuper {
+                        compat_resize_inode,
+                    } => {
+                        out.feature_ro_compat &= 0x10;
+                        if let Some(reserved_gdt_blocks) = compat_resize_inode {
+                            out.feature_compat &= 0x10;
+                            out.reserved_gdt_blocks = *reserved_gdt_blocks;
+                        }
+                    }
+                    SparseSuperblockOptions::CompatSparseSuper2 {
+                        compat_resize_inode,
+                        backup_block_groups,
+                    } => {
+                        out.feature_compat &= 0x200;
+                        if let Some(reserved_gdt_blocks) = compat_resize_inode {
+                            out.feature_compat &= 0x10;
+                            out.reserved_gdt_blocks = *reserved_gdt_blocks;
+                        }
+                        out.backup_bgs = backup_block_groups.clone();
+                    }
+                }
+
+                match journal {
+                    JournalingSettings::NoJournaling => (),
+                    JournalingSettings::InternalJournaling {
+                        journal_inum,
+                        backup_settings,
+                    } => {
+                        out.feature_compat &= 0x4;
+
+                        out.journal_inum = *journal_inum;
+                        // TODO: check that this is correct...
+                        out.jnl_backup_type = backup_settings.journal_backup_type;
+                        out.jnl_blocks = backup_settings.journal_blocks;
+                    }
+                    JournalingSettings::ExternalJournaling {
+                        journal_uuid,
+                        journal_device,
+                        backup_settings,
+                    } => {
+                        out.feature_compat &= 0x4;
+                        out.feature_incompat &= 0x8;
+
+                        out.journal_uuid = journal_uuid.clone();
+                        out.journal_dev = *journal_device;
+                        out.jnl_backup_type = backup_settings.journal_backup_type;
+                        out.jnl_blocks = backup_settings.journal_blocks;
+                    }
+                };
+
+                if let Some(prealloc_dir_blocks) = compat_directory_preallocation {
+                    out.prealloc_dir_blocks = *prealloc_dir_blocks;
+                    out.feature_compat &= 0x1;
+                }
+
+                if *compat_imagic_inodes {
+                    out.feature_compat &= 0x2;
+                }
+
+                if *compat_extended_attributes {
+                    out.feature_compat &= 0x8;
+                }
+
+                if let Some(index_settings) = compat_directory_indices {
+                    out.feature_compat &= 0x20;
+
+                    out.hash_seed = index_settings.hash_seed.clone();
+                    out.def_hash_version = index_settings.hash_version.clone() as u8;
+                }
+
+                if *compat_lazy_block_groups {
+                    out.feature_compat &= 0x40;
+                }
+
+                if *compat_exclude_inode {
+                    out.feature_compat &= 0x80;
+                }
+
+                if *compat_exclude_bitmap {
+                    out.feature_compat &= 0x100;
+                }
+
+                if *compat_fast_commits {
+                    out.feature_compat &= 0x400;
+                }
+
+                match compat_orphan_file_allocated {
+                    OrphanSettings::NoOrphanFile { last_orphan_inode } => {
+                        out.last_orphan = *last_orphan_inode;
+                    }
+                    OrphanSettings::OrphanFile { orphan_file_inode } => {
+                        out.feature_compat &= 0x1000;
+
+                        out.orphan_file_inum = *orphan_file_inode;
+                    }
+                }
+
+                if let Some(compression_algos) = incompat_compression {
+                    out.feature_incompat &= 0x1;
+
+                    out.algorithm_usage_bitmap = compression_algos.bits();
+                }
+
+                if *incompat_filetype {
+                    out.feature_incompat &= 0x2;
+                }
+
+                if *incompat_recover {
+                    out.feature_incompat &= 0x4;
+                }
+
+                if *incompat_meta_block_groups {
+                    out.feature_incompat &= 0x10;
+                }
+
+                if *incompat_extents {
+                    out.feature_incompat &= 0x40;
+                }
+
+                match incompat_64bit {
+                    Feature64BitSettings::Mode32Bit {
+                        standard_data,
+                        incompat_mmp,
+                        ro_compat_has_snapshot,
+                        error_settings,
+                        kbytes_written,
+                    } => {
+                        out.blocks_count_lo = standard_data.blocks_count;
+                        out.r_blocks_count_lo = standard_data.restricted_blocks_count;
+                        out.free_blocks_count_lo = standard_data.free_blocks_count;
+
+                        if let Some(mmp_settings) = incompat_mmp {
+                            out.feature_incompat &= 0x100;
+
+                            out.mmp_interval = mmp_settings.mmp_interval;
+                            out.mmp_block = mmp_settings.mmp_block as u64;
+                        }
+
+                        if let Some(snapshot_settings) = ro_compat_has_snapshot {
+                            out.feature_ro_compat &= 0x80;
+
+                            out.snapshot_inum = snapshot_settings.snapshot_inode_number;
+                            out.snapshot_id = snapshot_settings.snapshot_id;
+                            out.snapshot_r_blocks_count =
+                                snapshot_settings.reserved_blocks_count as u64;
+                            out.snapshot_list = snapshot_settings.snapshot_list_inode;
+                        }
+
+                        out.error_count = error_settings.error_count;
+                        out.first_error_time = error_settings.first_error_time as u32;
+                        out.first_error_time_hi = (error_settings.first_error_time >> 32) as u8;
+                        out.first_error_ino = error_settings.first_error_inode;
+                        out.first_error_block = error_settings.first_error_block as u64;
+                        out.first_error_func = error_settings.first_error_function.clone();
+                        out.first_error_line = error_settings.first_error_line;
+                        out.first_error_errcode = error_settings.first_error_errcode;
+                        out.last_error_time = error_settings.last_error_time as u32;
+                        out.last_error_time_hi = (error_settings.last_error_time >> 32) as u8;
+                        out.last_error_ino = error_settings.last_error_inode;
+                        out.last_error_block = error_settings.last_error_block as u64;
+                        out.last_error_func = error_settings.last_error_function.clone();
+                        out.last_error_line = error_settings.last_error_line;
+                        out.last_error_errcode = error_settings.last_error_errcode;
+
+                        out.kbytes_written = *kbytes_written as u64;
+                    }
+                    Feature64BitSettings::Mode64Bit {
+                        block_descriptor_size,
+                        standard_data,
+                        incompat_mmp,
+                        ro_compat_has_snapshot,
+                        error_settings,
+                        kbytes_written,
+                    } => {
+                        out.feature_incompat &= 0x80;
+                        out.desc_size = *block_descriptor_size;
+                        (out.blocks_count_hi, out.blocks_count_lo) =
+                            split_bytes(standard_data.blocks_count);
+                        (out.r_blocks_count_hi, out.r_blocks_count_lo) =
+                            split_bytes(standard_data.restricted_blocks_count);
+                        (out.free_blocks_count_hi, out.free_blocks_count_lo) =
+                            split_bytes(standard_data.free_blocks_count);
+
+                        if let Some(mmp_settings) = incompat_mmp {
+                            out.feature_incompat &= 0x100;
+
+                            out.mmp_interval = mmp_settings.mmp_interval;
+                            out.mmp_block = out.mmp_block;
+                        }
+
+                        if let Some(snapshot_settings) = ro_compat_has_snapshot {
+                            out.feature_ro_compat &= 0x80;
+
+                            out.snapshot_inum = snapshot_settings.snapshot_inode_number;
+                            out.snapshot_id = snapshot_settings.snapshot_id;
+                            out.snapshot_r_blocks_count = snapshot_settings.reserved_blocks_count;
+                            out.snapshot_list = snapshot_settings.snapshot_list_inode;
+                        }
+
+                        out.error_count = error_settings.error_count;
+                        out.first_error_time = error_settings.first_error_time as u32;
+                        out.first_error_time_hi = (error_settings.first_error_time >> 32) as u8;
+                        out.first_error_ino = error_settings.first_error_inode;
+                        out.first_error_block = error_settings.first_error_block;
+                        out.first_error_func = error_settings.first_error_function.clone();
+                        out.first_error_line = error_settings.first_error_line;
+                        out.first_error_errcode = error_settings.first_error_errcode;
+                        out.last_error_time = error_settings.last_error_time as u32;
+                        out.last_error_time_hi = (error_settings.last_error_time >> 32) as u8;
+                        out.last_error_ino = error_settings.last_error_inode;
+                        out.last_error_block = error_settings.last_error_block;
+                        out.last_error_func = error_settings.last_error_function.clone();
+                        out.last_error_line = error_settings.last_error_line;
+                        out.last_error_errcode = error_settings.last_error_errcode;
+
+                        out.kbytes_written = *kbytes_written;
+                    }
+                };
+
+                if *ro_compat_orphan_present {
+                    out.feature_ro_compat &= 0x10_000;
+                }
+
+                if *ro_compat_verity {
+                    out.feature_ro_compat &= 0x8_000;
+                }
+
+                if *ro_compat_readonly {
+                    out.feature_ro_compat &= 0x1_000;
+                }
+
+                if *ro_compat_replica {
+                    out.feature_ro_compat &= 0x800;
+                }
+
+                if *incompat_dirdata {
+                    out.feature_incompat &= 0x1_000;
+                }
+
+                if *incompat_extended_attributes_inode {
+                    out.feature_incompat &= 0x400;
+                }
+
+                if *incompat_large_dir {
+                    out.feature_incompat &= 0x4_000;
+                }
+
+                if *incompat_inline_data {
+                    out.feature_incompat &= 0x8_000;
+                }
+
+                if *incompat_casefold {
+                    out.feature_incompat &= 0x20_000;
+                }
+
+                if *ro_compat_large_file {
+                    out.feature_ro_compat &= 0x2;
+                }
+
+                if *ro_compat_btree_dir {
+                    out.feature_ro_compat &= 0x4;
+                }
+
+                if *ro_compat_huge_file {
+                    out.feature_ro_compat &= 0x8;
+                }
+
+                if *ro_compat_dir_nlink {
+                    out.feature_ro_compat &= 0x20;
+                }
+
+                // TODO: figure out what this does
+                if *ro_compat_large_inodes {
+                    out.feature_ro_compat &= 0x40;
+                }
+
+                if let Some(log_groups_per_flex) = incompat_flex_bg {
+                    out.feature_incompat &= 0x200;
+
+                    out.log_groups_per_flex = *log_groups_per_flex;
+                }
+
+                if let Some(encryption_settings) = incompat_encrypt {
+                    out.feature_incompat &= 0x10_000;
+
+                    out.encryption_level = encryption_settings.encryption_level;
+
+                    out.encrypt_algos = encryption_settings
+                        .encryption_algorithms
+                        .clone()
+                        .map(|v| v as u8);
+                }
+
+                if let Some(project_quota_inode) = ro_compat_project {
+                    out.feature_ro_compat &= 0x2_000;
+
+                    out.prj_quota_inum = *project_quota_inode;
+                }
+
+                if let Some(quota_settings) = ro_compat_quota {
+                    out.feature_ro_compat &= 0x100;
+
+                    out.usr_quota_inum = quota_settings.user_quota_inode;
+                    out.grp_quota_inum = quota_settings.group_quota_inode;
+                }
+
+                if let Some(bigalloc_settings) = ro_compat_bigalloc {
+                    out.feature_ro_compat &= 0x200;
+
+                    out.log_cluster_size = bigalloc_settings.log_cluster_size;
+
+                    out.clusters_per_group = bigalloc_settings.clusters_per_group;
+                } else {
+                    out.log_cluster_size = out.log_block_size;
+                }
+
+                match ro_compat_metadata_checksumming {
+                    MetadataChecksummingFeatures::None => (),
+                    MetadataChecksummingFeatures::GdtCsum => {
+                        out.feature_ro_compat &= 0x10;
+                    }
+                    MetadataChecksummingFeatures::MetadataCsum { incompat_csum_seed } => {
+                        out.feature_ro_compat &= 0x400;
+
+                        if let Some(checksum_seed) = incompat_csum_seed {
+                            out.feature_incompat &= 0x2_000;
+
+                            out.checksum_seed = *checksum_seed
+                            // TODO: add metadata checksum
+                        }
+                    }
+                }
+            }
+        }
+
+        out
+    }
+}
+
+/// splits a 64 bit number into a tuple of 32 bit numbers (bytes_hi, bytes_lo)
+fn split_bytes(starting_int: u64) -> (u32, u32) {
+    ((starting_int >> 32) as u32, starting_int as u32)
 }

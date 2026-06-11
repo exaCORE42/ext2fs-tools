@@ -1071,7 +1071,7 @@ impl SuperblockData {
                             out.feature_incompat &= 0x100;
 
                             out.mmp_interval = mmp_settings.mmp_interval;
-                            out.mmp_block = out.mmp_block;
+                            out.mmp_block = mmp_settings.mmp_block;
                         }
 
                         if let Some(snapshot_settings) = ro_compat_has_snapshot {

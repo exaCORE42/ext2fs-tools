@@ -99,7 +99,7 @@ pub struct Features {
     // miscellaneous settings
     /// the index of the first usable inode (non-reserved)
     pub first_inode: u32,
-    /// size of inodes in bytes
+    /// size of inodes in bytes (total size!!)
     pub inode_size: u16,
     /// the index of the block group that holds this superblock
     pub block_group_number: u16,
@@ -126,12 +126,6 @@ pub struct Features {
 
     /// a set of time settings that have been extended to 40 bits for revision 2 (TODO: is this true?)
     pub common_time_settings: CommonTimeSettings<u64>,
-
-    // NOTE: I think these are not specific to a particular feature?
-    /// all nodes have >= this many bytes
-    pub min_extra_inode_size: u16,
-    /// new inodes should have this many bytes
-    pub want_extra_inode_size: u16,
 
     /// some 'miscellaneous flags'
     pub flags: MiscellaneousFlags,
@@ -215,8 +209,8 @@ pub struct Features {
     pub ro_compat_huge_file: bool,
     /// ext3 limit on subdir limit is NOT valid
     pub ro_compat_dir_nlink: bool,
-    /// fs has large inodes
-    pub ro_compat_large_inodes: bool,
+    /// fs has large inodes <https://www.spinics.net/lists/linux-ext4/msg00150.html>
+    pub ro_compat_large_inodes: Option<LargeInodeSettings>,
     /// fs supports quotas? (linux docs dont specify)
     pub ro_compat_quota: Option<QuotaSettings>,
     /// fs supports bigalloc <https://docs.kernel.org/filesystems/ext4/bigalloc.html>, extents tracked in clusters, not blocks
@@ -239,6 +233,14 @@ impl Features {
     pub fn get_value(&self) -> u32 {
         todo!()
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct LargeInodeSettings {
+    /// all nodes have >= this many bytes
+    pub min_extra_inode_size: u16,
+    /// new inodes should have this many bytes
+    pub want_extra_inode_size: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -807,8 +809,6 @@ impl SuperblockData {
                     mount_options,
                     fs_creation_time,
                     common_time_settings,
-                    min_extra_inode_size,
-                    want_extra_inode_size,
                     flags,
                     raid_stride,
                     raid_stripe_width,
@@ -860,8 +860,6 @@ impl SuperblockData {
                 out.prealloc_blocks = *file_preallocation;
                 out.mount_opts = *mount_options;
                 out.default_mount_opts = default_mount_options.bits();
-                out.min_extra_isize = *min_extra_inode_size;
-                out.want_extra_isize = *want_extra_inode_size;
                 out.flags = flags.bits();
                 out.raid_stride = *raid_stride;
                 out.raid_stripe_width = *raid_stripe_width;
@@ -1153,9 +1151,11 @@ impl SuperblockData {
                     out.feature_ro_compat &= 0x20;
                 }
 
-                // TODO: figure out what this does
-                if *ro_compat_large_inodes {
+                if let Some(large_inode_settings) = ro_compat_large_inodes {
                     out.feature_ro_compat &= 0x40;
+
+                    out.min_extra_isize = large_inode_settings.min_extra_inode_size;
+                    out.want_extra_isize = large_inode_settings.want_extra_inode_size;
                 }
 
                 if let Some(log_groups_per_flex) = incompat_flex_bg {

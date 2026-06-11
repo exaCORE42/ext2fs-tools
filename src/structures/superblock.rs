@@ -1,10 +1,13 @@
 //! a module that defines an ext4 superblock as documented on <https://docs.kernel.org/filesystems/ext4/super.html>.  <https://link.springer.com/content/pdf/10.1007/978-3-030-98467-0_2.pdf> might also be helpful
 
 use bitflags::bitflags;
+use crc::{CRC_32_ISCSI, Crc};
 
 use crate::write_le_ints;
 
 use std::io::Write;
+
+const CRC32C: Crc<u32> = Crc::<u32>::new(&CRC_32_ISCSI);
 
 // TODO: are timestamps 40 bits even on non-64bit v2 fs?
 
@@ -1374,10 +1377,10 @@ impl SuperblockData {
         Ok(buffer)
     }
 
-    // TODO: IMPLEMENT
-    /// calculcates the checksum for the superblock
+    /// calculcates the checksum for the superblock, panics if there is a write error
     fn calculate_checksum(&self) -> u32 {
-        todo!()
+        let serialized_data = self.superblock_byte_array_no_checksum().unwrap();
+        CRC32C.checksum(&*serialized_data)
     }
 
     /// write the superblock's data to an object implementing the [Write] trait

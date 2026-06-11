@@ -2,6 +2,10 @@
 
 use bitflags::bitflags;
 
+use crate::write_le_ints;
+
+use std::io::Write;
+
 // TODO: are timestamps 40 bits even on non-64bit v2 fs?
 
 /// an abstraction of a superblock's data (not actually how the bits are laid out on disk)
@@ -1204,8 +1208,9 @@ impl SuperblockData {
                         if let Some(checksum_seed) = incompat_csum_seed {
                             out.feature_incompat &= 0x2_000;
 
-                            out.checksum_seed = *checksum_seed
-                            // TODO: add metadata checksum
+                            out.checksum_seed = *checksum_seed;
+
+                            out.checksum = out.calculate_checksum();
                         }
                     }
                 }
@@ -1213,6 +1218,173 @@ impl SuperblockData {
         }
 
         out
+    }
+
+    /// gets an array of bytes of the superblock that does not include the checksum
+    fn superblock_byte_array_no_checksum(&self) -> Result<Box<[u8; 1020]>, std::io::Error> {
+        fn array_u32_write(arr: &[u32], mut writer: &mut [u8]) -> Result<(), std::io::Error> {
+            for i in arr {
+                writer.write_all(&i.to_le_bytes())?;
+            }
+            Ok(())
+        }
+
+        let mut buffer = Box::new([0; 1020]);
+        let mut buf_mut = (*buffer).as_mut();
+        write_le_ints!(
+            buf_mut,
+            [
+                self.inodes_count,
+                self.blocks_count_lo,
+                self.r_blocks_count_lo,
+                self.free_blocks_count_lo,
+                self.free_inodes_count,
+                self.first_data_block,
+                self.log_block_size,
+                self.log_cluster_size,
+                self.blocks_per_group,
+                self.clusters_per_group,
+                self.inodes_per_group,
+                self.mtime,
+                self.wtime,
+                self.mnt_count,
+                self.max_mnt_count,
+                self.magic,
+                self.state,
+                self.errors,
+                self.minor_rev_level,
+                self.lastcheck,
+                self.checkinterval,
+                self.creator_os,
+                self.rev_level,
+                self.def_resuid,
+                self.def_resgid,
+                self.first_ino,
+                self.inode_size,
+                self.block_group_nr,
+                self.feature_compat,
+                self.feature_incompat,
+                self.feature_ro_compat
+            ]
+        );
+        buf_mut.write_all(&self.uuid)?;
+        buf_mut.write_all(&self.volume_name)?;
+        buf_mut.write_all(&self.last_mounted)?;
+
+        write_le_ints!(
+            buf_mut,
+            [
+                self.algorithm_usage_bitmap,
+                self.prealloc_blocks,
+                self.prealloc_dir_blocks,
+                self.reserved_gdt_blocks
+            ]
+        );
+        buf_mut.write_all(&self.journal_uuid)?;
+
+        write_le_ints!(
+            buf_mut,
+            [self.journal_inum, self.journal_dev, self.last_orphan]
+        );
+        array_u32_write(&self.hash_seed, buf_mut)?;
+        write_le_ints!(
+            buf_mut,
+            [
+                self.def_hash_version,
+                self.jnl_backup_type,
+                self.desc_size,
+                self.default_mount_opts,
+                self.first_meta_bg,
+                self.mkfs_time
+            ]
+        );
+        array_u32_write(&self.jnl_blocks, buf_mut)?;
+        write_le_ints!(
+            buf_mut,
+            [
+                self.blocks_count_hi,
+                self.r_blocks_count_hi,
+                self.free_blocks_count_hi,
+                self.min_extra_isize,
+                self.want_extra_isize,
+                self.flags,
+                self.raid_stride,
+                self.mmp_interval,
+                self.mmp_block,
+                self.raid_stripe_width,
+                self.log_groups_per_flex,
+                self.checksum_type,
+                self.encryption_level,
+                self.reserved_pad,
+                self.kbytes_written,
+                self.snapshot_inum,
+                self.snapshot_id,
+                self.snapshot_r_blocks_count,
+                self.snapshot_list,
+                self.error_count,
+                self.first_error_time,
+                self.first_error_ino,
+                self.first_error_block
+            ]
+        );
+        buf_mut.write_all(&self.first_error_func)?;
+        write_le_ints!(
+            buf_mut,
+            [
+                self.first_error_line,
+                self.last_error_time,
+                self.last_error_ino,
+                self.last_error_line,
+                self.last_error_block
+            ]
+        );
+        buf_mut.write_all(&self.last_error_func)?;
+        buf_mut.write_all(&self.mount_opts)?;
+        write_le_ints!(
+            buf_mut,
+            [
+                self.usr_quota_inum,
+                self.grp_quota_inum,
+                self.overhead_blocks
+            ]
+        );
+        array_u32_write(&self.backup_bgs, buf_mut)?;
+        buf_mut.write_all(&self.encrypt_algos)?;
+        buf_mut.write_all(&self.encrypt_pw_salt)?;
+        write_le_ints!(
+            buf_mut,
+            [
+                self.lpf_ino,
+                self.prj_quota_inum,
+                self.checksum_seed,
+                self.wtime_hi,
+                self.mtime_hi,
+                self.mkfs_time_hi,
+                self.lastcheck_hi,
+                self.first_error_time_hi,
+                self.last_error_time_hi,
+                self.first_error_errcode,
+                self.last_error_errcode,
+                self.encoding,
+                self.encoding_flags,
+                self.orphan_file_inum
+            ]
+        );
+        array_u32_write(&self.reserved, buf_mut)?;
+        Ok(buffer)
+    }
+
+    // TODO: IMPLEMENT
+    /// calculcates the checksum for the superblock
+    fn calculate_checksum(&self) -> u32 {
+        todo!()
+    }
+
+    /// write the superblock's data to an object implementing the [Write] trait
+    pub fn write(&self, mut writer: impl Write) -> Result<(), std::io::Error> {
+        writer.write_all(&*self.superblock_byte_array_no_checksum()?)?;
+        writer.write_all(&self.checksum.to_le_bytes())?;
+        Ok(())
     }
 }
 

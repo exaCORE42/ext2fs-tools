@@ -152,7 +152,7 @@ pub struct Features {
 
     // NOTE: another compat feature in journal
     /// whether the filesystem supports extended attributes
-    pub compat_extended_attributes: bool,
+    pub compat_extended_attributes: Option<ExtendedAttributeSettings>,
 
     // NOTE: additional compat feature in ro_compat_sparse_superblock
     /// has directory indices
@@ -187,8 +187,6 @@ pub struct Features {
     pub incompat_64bit: Feature64BitSettings,
     /// flexible block groups.  groups multiple block groups's metadata together for faster loading <https://docs.kernel.org/filesystems/ext4/blockgroup.html>.  The parameter is `s_log_groups_per_flex` which is a number s.t. num groups in flex group = s^`s_log_groups_per_flex`
     pub incompat_flex_bg: Option<u8>,
-    /// inodes can store extended attribute info
-    pub incompat_extended_attributes_inode: bool,
     /// corresponds to `INCOMPAT_DIRDATA`, not quite sure what it does
     pub incompat_dirdata: bool,
     /// large directory support
@@ -233,6 +231,12 @@ impl Features {
     pub fn get_value(&self) -> u32 {
         todo!()
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtendedAttributeSettings {
+    /// inodes can store extended attribute info
+    pub incompat_extended_attributes_inode: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -831,7 +835,6 @@ impl SuperblockData {
                     incompat_extents,
                     incompat_64bit,
                     incompat_flex_bg,
-                    incompat_extended_attributes_inode,
                     incompat_dirdata,
                     incompat_large_dir,
                     incompat_inline_data,
@@ -878,14 +881,18 @@ impl SuperblockData {
                 out.mkfs_time_hi = (*fs_creation_time >> 32) as u8;
 
                 // features
+                let mut compat_features = CompatibleFeatures::empty();
+                let mut incompat_features = IncompatibleFeatures::empty();
+                let mut ro_compat_features = ReadOnlyCompatibleFeatures::empty();
+
                 match sparse_superblock {
                     SparseSuperblockOptions::None => (),
                     SparseSuperblockOptions::RoCompatSparseSuper {
                         compat_resize_inode,
                     } => {
-                        out.feature_ro_compat &= 0x10;
+                        ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_SPARSE_SUPER;
                         if let Some(reserved_gdt_blocks) = compat_resize_inode {
-                            out.feature_compat &= 0x10;
+                            compat_features |= CompatibleFeatures::COMPAT_RESIZE_INODE;
                             out.reserved_gdt_blocks = *reserved_gdt_blocks;
                         }
                     }
@@ -893,9 +900,9 @@ impl SuperblockData {
                         compat_resize_inode,
                         backup_block_groups,
                     } => {
-                        out.feature_compat &= 0x200;
+                        compat_features |= CompatibleFeatures::COMPAT_SPARSE_SUPER2;
                         if let Some(reserved_gdt_blocks) = compat_resize_inode {
-                            out.feature_compat &= 0x10;
+                            compat_features |= CompatibleFeatures::COMPAT_RESIZE_INODE;
                             out.reserved_gdt_blocks = *reserved_gdt_blocks;
                         }
                         out.backup_bgs = *backup_block_groups;
@@ -908,7 +915,7 @@ impl SuperblockData {
                         journal_inum,
                         backup_settings,
                     } => {
-                        out.feature_compat &= 0x4;
+                        compat_features |= CompatibleFeatures::COMPAT_HAS_JOURNAL;
 
                         out.journal_inum = *journal_inum;
                         // TODO: check that this is correct...
@@ -920,8 +927,8 @@ impl SuperblockData {
                         journal_device,
                         backup_settings,
                     } => {
-                        out.feature_compat &= 0x4;
-                        out.feature_incompat &= 0x8;
+                        compat_features |= CompatibleFeatures::COMPAT_HAS_JOURNAL;
+                        incompat_features |= IncompatibleFeatures::INCOMPAT_JOURNAL_DEV;
 
                         out.journal_uuid = *journal_uuid;
                         out.journal_dev = *journal_device;
@@ -931,39 +938,42 @@ impl SuperblockData {
                 };
 
                 if let Some(prealloc_dir_blocks) = compat_directory_preallocation {
+                    compat_features |= CompatibleFeatures::COMPAT_DIR_PREALLOC;
                     out.prealloc_dir_blocks = *prealloc_dir_blocks;
-                    out.feature_compat &= 0x1;
                 }
 
                 if *compat_imagic_inodes {
-                    out.feature_compat &= 0x2;
+                    compat_features |= CompatibleFeatures::COMPAT_IMAGIC_INODES;
                 }
 
-                if *compat_extended_attributes {
-                    out.feature_compat &= 0x8;
+                if let Some(extended_attribute_settings) = compat_extended_attributes {
+                    compat_features |= CompatibleFeatures::COMPAT_EXT_ATTR;
+                    if extended_attribute_settings.incompat_extended_attributes_inode {
+                        incompat_features |= IncompatibleFeatures::INCOMPAT_EA_INODE;
+                    }
                 }
 
                 if let Some(index_settings) = compat_directory_indices {
-                    out.feature_compat &= 0x20;
+                    compat_features |= CompatibleFeatures::COMPAT_DIR_INDEX;
 
                     out.hash_seed = index_settings.hash_seed;
                     out.def_hash_version = index_settings.hash_version.clone() as u8;
                 }
 
                 if *compat_lazy_block_groups {
-                    out.feature_compat &= 0x40;
+                    compat_features |= CompatibleFeatures::COMPAT_LAZY_BG;
                 }
 
                 if *compat_exclude_inode {
-                    out.feature_compat &= 0x80;
+                    compat_features |= CompatibleFeatures::COMPAT_EXCLUDE_INODE;
                 }
 
                 if *compat_exclude_bitmap {
-                    out.feature_compat &= 0x100;
+                    compat_features |= CompatibleFeatures::COMPAT_EXCLUDE_BITMAP;
                 }
 
                 if *compat_fast_commits {
-                    out.feature_compat &= 0x400;
+                    compat_features |= CompatibleFeatures::COMPAT_FAST_COMMIT;
                 }
 
                 match compat_orphan_file_allocated {
@@ -971,32 +981,32 @@ impl SuperblockData {
                         out.last_orphan = *last_orphan_inode;
                     }
                     OrphanSettings::OrphanFile { orphan_file_inode } => {
-                        out.feature_compat &= 0x1000;
+                        compat_features |= CompatibleFeatures::COMPAT_ORPHAN_FILE;
 
                         out.orphan_file_inum = *orphan_file_inode;
                     }
                 }
 
                 if let Some(compression_algos) = incompat_compression {
-                    out.feature_incompat &= 0x1;
+                    incompat_features |= IncompatibleFeatures::INCOMPAT_COMPRESSION;
 
                     out.algorithm_usage_bitmap = compression_algos.bits();
                 }
 
                 if *incompat_filetype {
-                    out.feature_incompat &= 0x2;
+                    incompat_features |= IncompatibleFeatures::INCOMPAT_FILETYPE;
                 }
 
                 if *incompat_recover {
-                    out.feature_incompat &= 0x4;
+                    incompat_features |= IncompatibleFeatures::INCOMPAT_RECOVER;
                 }
 
                 if *incompat_meta_block_groups {
-                    out.feature_incompat &= 0x10;
+                    incompat_features |= IncompatibleFeatures::INCOMPAT_META_BG;
                 }
 
                 if *incompat_extents {
-                    out.feature_incompat &= 0x40;
+                    incompat_features |= IncompatibleFeatures::INCOMPAT_EXTENTS;
                 }
 
                 match incompat_64bit {
@@ -1012,14 +1022,14 @@ impl SuperblockData {
                         out.free_blocks_count_lo = standard_data.free_blocks_count;
 
                         if let Some(mmp_settings) = incompat_mmp {
-                            out.feature_incompat &= 0x100;
+                            incompat_features |= IncompatibleFeatures::INCOMPAT_MMP;
 
                             out.mmp_interval = mmp_settings.mmp_interval;
                             out.mmp_block = mmp_settings.mmp_block as u64;
                         }
 
                         if let Some(snapshot_settings) = ro_compat_has_snapshot {
-                            out.feature_ro_compat &= 0x80;
+                            ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_HAS_SNAPSHOT;
 
                             out.snapshot_inum = snapshot_settings.snapshot_inode_number;
                             out.snapshot_id = snapshot_settings.snapshot_id;
@@ -1054,7 +1064,7 @@ impl SuperblockData {
                         error_settings,
                         kbytes_written,
                     } => {
-                        out.feature_incompat &= 0x80;
+                        incompat_features |= IncompatibleFeatures::INCOMPAT_64BIT;
                         out.desc_size = *block_descriptor_size;
                         (out.blocks_count_hi, out.blocks_count_lo) =
                             split_bytes(standard_data.blocks_count);
@@ -1064,14 +1074,14 @@ impl SuperblockData {
                             split_bytes(standard_data.free_blocks_count);
 
                         if let Some(mmp_settings) = incompat_mmp {
-                            out.feature_incompat &= 0x100;
+                            incompat_features |= IncompatibleFeatures::INCOMPAT_MMP;
 
                             out.mmp_interval = mmp_settings.mmp_interval;
                             out.mmp_block = mmp_settings.mmp_block;
                         }
 
                         if let Some(snapshot_settings) = ro_compat_has_snapshot {
-                            out.feature_ro_compat &= 0x80;
+                            ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_HAS_SNAPSHOT;
 
                             out.snapshot_inum = snapshot_settings.snapshot_inode_number;
                             out.snapshot_id = snapshot_settings.snapshot_id;
@@ -1100,72 +1110,68 @@ impl SuperblockData {
                 };
 
                 if *ro_compat_orphan_present {
-                    out.feature_ro_compat &= 0x10_000;
+                    ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_ORPHAN_PRESENT;
                 }
 
                 if *ro_compat_verity {
-                    out.feature_ro_compat &= 0x8_000;
+                    ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_VERITY;
                 }
 
                 if *ro_compat_readonly {
-                    out.feature_ro_compat &= 0x1_000;
+                    ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_READONLY;
                 }
 
                 if *ro_compat_replica {
-                    out.feature_ro_compat &= 0x800;
+                    ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_REPLICA;
                 }
 
                 if *incompat_dirdata {
-                    out.feature_incompat &= 0x1_000;
-                }
-
-                if *incompat_extended_attributes_inode {
-                    out.feature_incompat &= 0x400;
+                    incompat_features |= IncompatibleFeatures::INCOMPAT_DIRDATA;
                 }
 
                 if *incompat_large_dir {
-                    out.feature_incompat &= 0x4_000;
+                    incompat_features |= IncompatibleFeatures::INCOMPAT_LARGEDIR;
                 }
 
                 if *incompat_inline_data {
-                    out.feature_incompat &= 0x8_000;
+                    incompat_features |= IncompatibleFeatures::INCOMPAT_INLINE_DATA;
                 }
 
                 if *incompat_casefold {
-                    out.feature_incompat &= 0x20_000;
+                    incompat_features |= IncompatibleFeatures::INCOMPAT_CASEFOLD;
                 }
 
                 if *ro_compat_large_file {
-                    out.feature_ro_compat &= 0x2;
+                    ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_LARGE_FILE;
                 }
 
                 if *ro_compat_btree_dir {
-                    out.feature_ro_compat &= 0x4;
+                    ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_BTREE_DIR;
                 }
 
                 if *ro_compat_huge_file {
-                    out.feature_ro_compat &= 0x8;
+                    ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_HUGE_FILE;
                 }
 
                 if *ro_compat_dir_nlink {
-                    out.feature_ro_compat &= 0x20;
+                    ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_DIR_NLINK;
                 }
 
                 if let Some(large_inode_settings) = ro_compat_large_inodes {
-                    out.feature_ro_compat &= 0x40;
+                    ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_EXTRA_ISIZE;
 
                     out.min_extra_isize = large_inode_settings.min_extra_inode_size;
                     out.want_extra_isize = large_inode_settings.want_extra_inode_size;
                 }
 
                 if let Some(log_groups_per_flex) = incompat_flex_bg {
-                    out.feature_incompat &= 0x200;
+                    incompat_features |= IncompatibleFeatures::INCOMPAT_FLEX_BG;
 
                     out.log_groups_per_flex = *log_groups_per_flex;
                 }
 
                 if let Some(encryption_settings) = incompat_encrypt {
-                    out.feature_incompat &= 0x10_000;
+                    incompat_features |= IncompatibleFeatures::INCOMPAT_ENCRYPT;
 
                     out.encryption_level = encryption_settings.encryption_level;
 
@@ -1176,20 +1182,20 @@ impl SuperblockData {
                 }
 
                 if let Some(project_quota_inode) = ro_compat_project {
-                    out.feature_ro_compat &= 0x2_000;
+                    ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_PROJECT;
 
                     out.prj_quota_inum = *project_quota_inode;
                 }
 
                 if let Some(quota_settings) = ro_compat_quota {
-                    out.feature_ro_compat &= 0x100;
+                    ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_QUOTA;
 
                     out.usr_quota_inum = quota_settings.user_quota_inode;
                     out.grp_quota_inum = quota_settings.group_quota_inode;
                 }
 
                 if let Some(bigalloc_settings) = ro_compat_bigalloc {
-                    out.feature_ro_compat &= 0x200;
+                    ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_BIGALLOC;
 
                     out.log_cluster_size = bigalloc_settings.log_cluster_size;
 
@@ -1201,20 +1207,24 @@ impl SuperblockData {
                 match ro_compat_metadata_checksumming {
                     MetadataChecksummingFeatures::None => (),
                     MetadataChecksummingFeatures::GdtCsum => {
-                        out.feature_ro_compat &= 0x10;
+                        ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_GDT_CSUM;
                     }
                     MetadataChecksummingFeatures::MetadataCsum { incompat_csum_seed } => {
-                        out.feature_ro_compat &= 0x400;
+                        ro_compat_features |= ReadOnlyCompatibleFeatures::RO_COMPAT_METADATA_CSUM;
 
                         if let Some(checksum_seed) = incompat_csum_seed {
-                            out.feature_incompat &= 0x2_000;
+                            incompat_features |= IncompatibleFeatures::INCOMPAT_CSUM_SEED;
 
                             out.checksum_seed = *checksum_seed;
-
-                            out.checksum = out.calculate_checksum();
                         }
                     }
                 }
+                out.feature_compat = compat_features.bits();
+                out.feature_incompat = incompat_features.bits();
+                out.feature_ro_compat = ro_compat_features.bits();
+
+                // calculate checksum
+                out.checksum = out.calculate_checksum();
             }
         }
 
@@ -1386,6 +1396,68 @@ impl SuperblockData {
         writer.write_all(&*self.superblock_byte_array_no_checksum()?)?;
         writer.write_all(&self.checksum.to_le_bytes())?;
         Ok(())
+    }
+}
+
+bitflags! {
+    #[derive(Debug, Clone, Copy)]
+    pub struct CompatibleFeatures: u32 {
+        const COMPAT_DIR_PREALLOC = 0x1;
+        const COMPAT_IMAGIC_INODES = 0x2;
+        const COMPAT_HAS_JOURNAL = 0x4;
+        const COMPAT_EXT_ATTR = 0x8;
+        const COMPAT_RESIZE_INODE = 0x10;
+        const COMPAT_DIR_INDEX = 0x20;
+        const COMPAT_LAZY_BG = 0x40;
+        const COMPAT_EXCLUDE_INODE = 0x80;
+        const COMPAT_EXCLUDE_BITMAP = 0x100;
+        const COMPAT_SPARSE_SUPER2 = 0x200;
+        const COMPAT_FAST_COMMIT = 0x400;
+        const COMPAT_ORPHAN_FILE = 0x1000;
+    }
+}
+
+bitflags! {
+    #[derive(Debug, Clone, Copy)]
+    pub struct IncompatibleFeatures: u32 {
+        const INCOMPAT_COMPRESSION = 0x1;
+        const INCOMPAT_FILETYPE = 0x2;
+        const INCOMPAT_RECOVER = 0x4;
+        const INCOMPAT_JOURNAL_DEV = 0x8;
+        const INCOMPAT_META_BG = 0x10;
+        const INCOMPAT_EXTENTS = 0x40;
+        const INCOMPAT_64BIT = 0x80;
+        const INCOMPAT_MMP = 0x100;
+        const INCOMPAT_FLEX_BG = 0x200;
+        const INCOMPAT_EA_INODE = 0x400;
+        const INCOMPAT_DIRDATA = 0x1000;
+        const INCOMPAT_CSUM_SEED = 0x2000;
+        const INCOMPAT_LARGEDIR = 0x4000;
+        const INCOMPAT_INLINE_DATA = 0x8000;
+        const INCOMPAT_ENCRYPT = 0x10_000;
+        const INCOMPAT_CASEFOLD = 0x20_000;
+    }
+}
+
+bitflags! {
+    #[derive(Debug, Clone, Copy)]
+    pub struct ReadOnlyCompatibleFeatures: u32 {
+        const RO_COMPAT_SPARSE_SUPER= 0x1;
+        const RO_COMPAT_LARGE_FILE=0x2;
+        const RO_COMPAT_BTREE_DIR=0x4;
+        const RO_COMPAT_HUGE_FILE=0x8;
+        const RO_COMPAT_GDT_CSUM=0x10;
+        const RO_COMPAT_DIR_NLINK=0x20;
+        const RO_COMPAT_EXTRA_ISIZE=0x40;
+        const RO_COMPAT_HAS_SNAPSHOT=0x80;
+        const RO_COMPAT_QUOTA=0x100;
+        const RO_COMPAT_BIGALLOC=0x200;
+        const RO_COMPAT_METADATA_CSUM=0x400;
+        const RO_COMPAT_REPLICA=0x800;
+        const RO_COMPAT_READONLY=0x1000;
+        const RO_COMPAT_PROJECT=0x2000;
+        const RO_COMPAT_VERITY=0x8000;
+        const RO_COMPAT_ORPHAN_PRESENT=0x10_000;
     }
 }
 

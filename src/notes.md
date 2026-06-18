@@ -1,1 +1,1 @@
-- info about block groups and default value for reserved GDT blocks: https://docs.kernel.org/filesystems/ext4/blockgroup.html
+- info about block groups and default value for reserved GDT blocks: https://docs.kernel.org/filesystems/ext4/blockgroup.html, https://docs.kernel.org/filesystems/ext4/allocators.html
